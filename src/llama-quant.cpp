@@ -470,6 +470,7 @@ static ggml_type fallback_type_for(const ggml_type target_type) {
         case GGML_TYPE_IQ3_S:
         case GGML_TYPE_IQ4_XS:
         case GGML_TYPE_IQ1_BN:
+        case GGML_TYPE_IQ2_BN:
         // custom K-family types have no smaller block to demote to
         case GGML_TYPE_IQ2_K:
         case GGML_TYPE_IQ3_K:
@@ -3221,6 +3222,7 @@ case LLAMA_FTYPE_MOSTLY_IQ3_KT: return GGML_TYPE_IQ3_KT;
 case LLAMA_FTYPE_MOSTLY_IQ4_KT: return GGML_TYPE_IQ4_KT;
         case LLAMA_FTYPE_MOSTLY_IQ2_KL: return GGML_TYPE_IQ2_KL;
         case LLAMA_FTYPE_MOSTLY_IQ1_BN: return GGML_TYPE_IQ1_BN;
+        case LLAMA_FTYPE_MOSTLY_IQ2_BN: return GGML_TYPE_IQ2_BN;
         case LLAMA_FTYPE_MOSTLY_IQ3_KS: return GGML_TYPE_IQ3_KS;
         case LLAMA_FTYPE_MOSTLY_IQ2_K:   return GGML_TYPE_IQ2_K;
         case LLAMA_FTYPE_MOSTLY_IQ3_K:   return GGML_TYPE_IQ3_K;
