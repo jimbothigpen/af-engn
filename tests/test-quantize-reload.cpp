@@ -164,6 +164,7 @@ int main(int argc, char ** argv) {
     { LLAMA_FTYPE_MOSTLY_PQ2_0,   "PQ2_0",   GGML_TYPE_COUNT , 0.9 },
     { LLAMA_FTYPE_MOSTLY_PTQ1_0,  "PTQ1_0",  GGML_TYPE_COUNT , 0.9 },
     { LLAMA_FTYPE_MOSTLY_TQK6,    "TQK6",    GGML_TYPE_COUNT , 0.35 },
+    { LLAMA_FTYPE_MOSTLY_TQK7,    "TQK7",    GGML_TYPE_COUNT , 0.30 },
     };
     for (const auto & c : cases) {
         test_ftype(src, dir + "/out-" + c.name + ".gguf", c.ftype, c.name, c.row_scaled, c.max_nmse);

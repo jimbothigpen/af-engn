@@ -295,6 +295,11 @@ ggml_half d;
 uint8_t qs[4*6];
 } block_tqk6;
 static_assert(sizeof(block_tqk6) == sizeof(ggml_half) + 4*6, "wrong tqk6 block size/padding");
+typedef struct {
+ggml_half d;
+uint8_t qs[4*7];
+} block_tqk7;
+static_assert(sizeof(block_tqk7) == sizeof(ggml_half) + 4*7, "wrong tqk7 block size/padding");
 
 //
 // Super-block quantization structures
