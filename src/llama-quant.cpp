@@ -492,6 +492,7 @@ static ggml_type fallback_type_for(const ggml_type target_type) {
         case GGML_TYPE_PTQ1_0:
         case GGML_TYPE_TQK6:
         case GGML_TYPE_TQK7:
+        case GGML_TYPE_TQ2_T:
         case GGML_TYPE_Q2_K:
         case GGML_TYPE_Q3_K:
         case GGML_TYPE_TQ1_0:
@@ -3232,6 +3233,7 @@ case LLAMA_FTYPE_MOSTLY_IQ4_KT: return GGML_TYPE_IQ4_KT;
         case LLAMA_FTYPE_MOSTLY_PTQ1_0: return GGML_TYPE_PTQ1_0;
         case LLAMA_FTYPE_MOSTLY_TQK6: return GGML_TYPE_TQK6;
         case LLAMA_FTYPE_MOSTLY_TQK7: return GGML_TYPE_TQK7;
+        case LLAMA_FTYPE_MOSTLY_TQ2_T: return GGML_TYPE_TQ2_T;
         case LLAMA_FTYPE_MOSTLY_IQ3_KS: return GGML_TYPE_IQ3_KS;
         case LLAMA_FTYPE_MOSTLY_IQ2_K:   return GGML_TYPE_IQ2_K;
         case LLAMA_FTYPE_MOSTLY_IQ3_K:   return GGML_TYPE_IQ3_K;

@@ -377,6 +377,25 @@ static __device__ __forceinline__ void dequantize_tqk7(const void * row, const i
     }
 }
 
+
+static __device__ __forceinline__ float tq2_t_value(const void * row, int i) {
+const block_tq2_t & b = ((const block_tq2_t *) row)[i / QK_TQ2_T];
+const int j = i % QK_TQ2_T;
+const int t = j >> 2;
+const int m = j & 3;
+const uint32_t s = ((uint32_t) b.qs[(t + 31) & 31] << 8) | b.qs[t];
+const uint32_t x = (s & 0x7fffu) * 0x9e3779b1u;
+const uint32_t idx = m < 2 ? (x >> 21) : ((x >> 10) & 2047u);
+return __half2float(b.d) * __half2float(__ushort_as_half(tqk6_lut_f16[2*idx + (m & 1)]));
+}
+
+template<typename dst_t>
+static __device__ __forceinline__ void dequantize_tq2_t(const void * row, const int64_t ib, dst_t * y, const int tid) {
+for (int j = tid; j < QK_TQ2_T; j += 32) {
+y[j] = ggml_cuda_cast<dst_t>(tq2_t_value(row, ib*QK_TQ2_T + j));
+}
+}
+
 static __device__ __forceinline__ float iq3_ks_value(const void * row, int64_t i) {
 const block_iq3_ks & b = ((const block_iq3_ks *) ((const char *) row + sizeof(half)))[i / QK_K];
 const int e = i % QK_K;

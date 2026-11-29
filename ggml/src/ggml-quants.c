@@ -2525,6 +2525,24 @@ y[4*t + 3] = d * GGML_FP16_TO_FP32(tqk6_lut_f16[2*idx1 + 1]);
 y += QK_TQK;
 }
 }
+void dequantize_row_tq2_t(const block_tq2_t * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
+assert(k % QK_TQ2_T == 0);
+for (int64_t i = 0; i < k/QK_TQ2_T; ++i) {
+const float d = GGML_FP16_TO_FP32(x[i].d);
+for (int t = 0; t < 32; ++t) {
+const uint32_t s = ((uint32_t) x[i].qs[(t + 31) & 31] << 8) | x[i].qs[t];
+const uint32_t z = (s & 0x7fffu) * 0x9e3779b1u;
+const uint32_t idx0 = z >> 21;
+const uint32_t idx1 = (z >> 10) & 2047u;
+y[4*t + 0] = d * GGML_FP16_TO_FP32(tqk6_lut_f16[2*idx0 + 0]);
+y[4*t + 1] = d * GGML_FP16_TO_FP32(tqk6_lut_f16[2*idx0 + 1]);
+y[4*t + 2] = d * GGML_FP16_TO_FP32(tqk6_lut_f16[2*idx1 + 0]);
+y[4*t + 3] = d * GGML_FP16_TO_FP32(tqk6_lut_f16[2*idx1 + 1]);
+}
+y += QK_TQ2_T;
+}
+}
+
 void dequantize_row_tqk7(const block_tqk7 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
 assert(k % QK_TQK == 0);
 
@@ -6667,6 +6685,10 @@ bool ggml_validate_row_data(enum ggml_type type, const void * data, size_t nbyte
 case GGML_TYPE_TQK7:
         {
             VALIDATE_ROW_DATA_D_F16_IMPL(block_tqk7, data, nb);
+        } break;
+case GGML_TYPE_TQ2_T:
+        {
+            VALIDATE_ROW_DATA_D_F16_IMPL(block_tq2_t, data, nb);
         } break;
 
         case GGML_TYPE_I8:

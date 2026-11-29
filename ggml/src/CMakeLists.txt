@@ -237,6 +237,8 @@ ggml-tqk6-encoder.cpp
 ggml-tqk6-encoder.h
 ggml-tqk7-encoder.cpp
 ggml-tqk7-encoder.h
+ggml-tq2-t-encoder.cpp
+ggml-tq2-t-encoder.h
 ggml-tqk6-lut.h
 ggml-iq4-kss-encoder.h
             ggml-iq3-k-encoder.cpp

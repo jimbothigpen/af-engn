@@ -524,7 +524,13 @@ static const struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {
         .vec_dot_type             = GGML_TYPE_Q8_0,
         .nrows                    = 1,
     },
-    [GGML_TYPE_Q6_0] = {
+    [GGML_TYPE_TQ2_T] = {
+.from_float               = NULL,
+.vec_dot                  = ggml_vec_dot_tq2_t_q8_0,
+.vec_dot_type             = GGML_TYPE_Q8_0,
+.nrows                    = 1,
+},
+[GGML_TYPE_Q6_0] = {
         .from_float               = NULL,
         .vec_dot                  = ggml_vec_dot_q6_0_q8_0,
         .vec_dot_type             = GGML_TYPE_Q8_0,

@@ -878,6 +878,48 @@ void ggml_vec_dot_tqk7_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const voi
 #pragma GCC pop_options
 #endif
 
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__)
+#pragma GCC push_options
+#pragma GCC optimize("fp-contract=off")
+#endif
+void ggml_vec_dot_tq2_t_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+assert(n % QK_TQ2_T == 0);
+assert(nrc == 1);
+UNUSED(nrc); UNUSED(bs); UNUSED(bx); UNUSED(by);
+const block_tq2_t * GGML_RESTRICT x = (const block_tq2_t *) vx;
+const block_q8_0 * GGML_RESTRICT y = (const block_q8_0 *) vy;
+float sumf = 0.0f;
+for (int i = 0; i < n/QK_TQ2_T; ++i) {
+const float d = GGML_FP16_TO_FP32(x[i].d);
+float sumb = 0.0f;
+for (int k = 0; k < QK_TQ2_T/QK8_0; ++k) {
+const block_q8_0 * GGML_RESTRICT yb = &y[i*(QK_TQ2_T/QK8_0) + k];
+float dot = 0.0f;
+for (int t = 8*k; t < 8*k + 8; ++t) {
+const uint32_t st = ((uint32_t) x[i].qs[(t + 31) & 31] << 8) | x[i].qs[t];
+const uint32_t z = (st & 0x7fffu) * 0x9e3779b1u;
+const uint32_t idx0 = z >> 21;
+const uint32_t idx1 = (z >> 10) & 2047u;
+const int8_t * GGML_RESTRICT q = yb->qs + 4*(t - 8*k);
+dot += GGML_FP16_TO_FP32(tqk6_lut_f16[2*idx0 + 0]) * q[0];
+dot += GGML_FP16_TO_FP32(tqk6_lut_f16[2*idx0 + 1]) * q[1];
+dot += GGML_FP16_TO_FP32(tqk6_lut_f16[2*idx1 + 0]) * q[2];
+dot += GGML_FP16_TO_FP32(tqk6_lut_f16[2*idx1 + 1]) * q[3];
+}
+sumb += GGML_FP16_TO_FP32(yb->d) * dot;
+}
+sumf += d * sumb;
+}
+*s = sumf;
+}
+#if defined(__clang__)
+#pragma clang fp contract(on)
+#elif defined(__GNUC__)
+#pragma GCC pop_options
+#endif
+
 void ggml_vec_dot_iq3_kt_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
     assert(n % QK_K == 0 && nrc == 1);
     UNUSED(bs); UNUSED(bx); UNUSED(by); UNUSED(nrc);

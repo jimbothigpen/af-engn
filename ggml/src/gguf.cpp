@@ -785,6 +785,10 @@ static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr
             info.t.type = GGML_TYPE_TQK6;
         } else if (wire_type == 1045) {
             info.t.type = GGML_TYPE_TQK7;
+        } else if (wire_type == 1046) {
+            info.t.type = GGML_TYPE_TQ2_T;
+        } else if (wire_type == 144 && trellis_state_bits) {
+            info.t.type = GGML_TYPE_TQ2_T;
         } else if (wire_type == 146 && trellis_state_bits) {
             info.t.type = GGML_TYPE_TQK7;
         } else if (wire_type == 1033) {
@@ -1638,6 +1642,7 @@ struct gguf_writer_base {
                                    info.t.type == GGML_TYPE_PTQ1_0 ? 1043 :
                                    info.t.type == GGML_TYPE_TQK6 ? 1044 :
                                    info.t.type == GGML_TYPE_TQK7 ? 1045 :
+                                   info.t.type == GGML_TYPE_TQ2_T ? 1046 :
                                    static_cast<uint32_t>(info.t.type);
         write(wire_type);
         write(info.offset);
@@ -1774,7 +1779,8 @@ info.t.type == GGML_TYPE_IQ4_KSS || info.t.type == GGML_TYPE_IQ5_KS ||
         info.t.type == GGML_TYPE_PQ2_0 ||
         info.t.type == GGML_TYPE_PTQ1_0 ||
         info.t.type == GGML_TYPE_TQK6 ||
-        info.t.type == GGML_TYPE_TQK7) {
+        info.t.type == GGML_TYPE_TQK7 ||
+        info.t.type == GGML_TYPE_TQ2_T) {
             has_custom = true;
         } else if (info.t.type < 0 || info.t.type >= GGML_TYPE_COUNT || ggml_type_size(info.t.type) == 0) {
             throw std::runtime_error("unsupported runtime tensor type");
