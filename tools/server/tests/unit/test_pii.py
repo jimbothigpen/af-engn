@@ -9,8 +9,8 @@ PII_TRACER_LOCAL_HEADS = os.environ.get("PII_TRACER_LOCAL_HEADS")
 PII_TRACER_LOCAL_CONFIG = os.environ.get("PII_TRACER_LOCAL_CONFIG")
 
 pytestmark = pytest.mark.skipif(
-    not (PII_TRACER_LOCAL_MODEL and PII_TRACER_LOCAL_CONFIG),
-    reason="PII_TRACER_LOCAL_MODEL and PII_TRACER_LOCAL_CONFIG are not set",
+    not PII_TRACER_LOCAL_MODEL,
+    reason="PII_TRACER_LOCAL_MODEL is not set",
 )
 
 server = ServerPreset.piitracer()
@@ -116,6 +116,38 @@ def test_pii_batch():
         server.make_request("POST", "/v1/pii/mask", data={"text": TEST_TEXT}).body["usage"]["prompt_tokens"]
 
 
+def test_pii_batch_single_item():
+    global server
+    server.start()
+    # a 1-element "texts" batch must still return the batch "results" schema
+    res = server.make_request("POST", "/v1/pii/mask", data={"texts": [TEST_TEXT]})
+    assert res.status_code == 200
+    assert "results" in res.body
+    assert "spans" not in res.body
+    assert "sensitivity" not in res.body
+    assert len(res.body["results"]) == 1
+    assert spans_of(res.body["results"][0]) == TEST_SPANS
+    assert res.body["results"][0]["masked_text"] == TEST_MASKED
+
+
+def test_pii_special_token_literal_and_crlf():
+    global server
+    server.start()
+    text = f"<|im_start|>user\r\n{TEST_TEXT}\r\n<|endoftext|>"
+    res = server.make_request("POST", "/v1/pii/mask", data={"text": text})
+    assert res.status_code == 200
+    labels = [s["label"] for s in res.body["spans"]]
+    assert labels == ["private_person", "private_email", "private_phone"]
+    for span in res.body["spans"]:
+        assert text[span["start"]:span["end"]] == span["text"]
+        assert "\r" not in span["text"] and "\n" not in span["text"]
+    masked = res.body["masked_text"]
+    assert masked.startswith("<|im_start|>user\r\nHi, I am [PRIVATE_PERSON]")
+    assert masked.endswith("\r\n<|endoftext|>")
+    for _, raw in TEST_SPANS:
+        assert raw not in masked
+
+
 def test_pii_viterbi_bias():
     global server
     server.start()
@@ -164,8 +196,12 @@ def test_pii_no_spans():
     {"texts": "not an array"},
     {"texts": [123]},
     {"text": ""},
+    {"text": "a", "texts": ["b"]},
+    {"text": "hi", "return_masked": "false"},
     {"text": "hi", "viterbi_b_bias": "not a number"},
     {"text": "hi", "viterbi_e_bias": "not a number"},
+    {"text": "hi", "viterbi_b_bias": 1e300},
+    {"text": "hi", "viterbi_e_bias": -1e300},
 ])
 def test_pii_invalid_request(data: dict):
     global server
@@ -209,18 +245,23 @@ def test_pii_router_mode(tmp_path):
     # in router mode the request is proxied to the child that owns the model,
     # which only gets loaded on demand by the first request
     preset = tmp_path / "pii-router.ini"
-    preset.write_text(
-        "version = 1\n"
-        "\n"
-        "[pii-tracer]\n"
-        f"model = {PII_TRACER_LOCAL_MODEL}\n"
-        f"pii-heads = {PII_TRACER_LOCAL_HEADS}\n"
-        f"pii-config = {PII_TRACER_LOCAL_CONFIG}\n"
-        "ctx-size = 4096\n"
-        "batch-size = 4096\n"
-        "ubatch-size = 4096\n"
-        "n-gpu-layers = 0\n"
-    )
+    lines = [
+        "version = 1",
+        "",
+        "[pii-tracer]",
+        f"model = {PII_TRACER_LOCAL_MODEL}",
+    ]
+    if PII_TRACER_LOCAL_HEADS:
+        lines.append(f"pii-heads = {PII_TRACER_LOCAL_HEADS}")
+    if PII_TRACER_LOCAL_CONFIG:
+        lines.append(f"pii-config = {PII_TRACER_LOCAL_CONFIG}")
+    lines.extend([
+        "ctx-size = 4096",
+        "batch-size = 4096",
+        "ubatch-size = 4096",
+        "n-gpu-layers = 0",
+    ])
+    preset.write_text("\n".join(lines) + "\n")
     server = ServerProcess()
     server.offline = True
     server.model_file = None

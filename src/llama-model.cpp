@@ -1784,11 +1784,17 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
     // for decision models
     ml.get_arr(LLM_KV_DECISION_LABELS, decision_labels, false);
 
-// for PII tracer models
-ml.get_arr(LLM_KV_PII_LABELS, pii_labels, false);
-if (!pii_labels.empty()) {
-hparams.n_pii_labels = pii_labels.size();
-}
+    // for PII tracer models
+    ml.get_arr(LLM_KV_PII_LABELS, pii_labels, false);
+    if (!pii_labels.empty()) {
+        hparams.n_pii_labels = pii_labels.size();
+    }
+    if (ml.get_key(LLM_KV_PII_VITERBI_B_BIAS, hparams.pii_viterbi_b_bias, false) && !std::isfinite(hparams.pii_viterbi_b_bias)) {
+        hparams.pii_viterbi_b_bias = 0.0f;
+    }
+    if (ml.get_key(LLM_KV_PII_VITERBI_E_BIAS, hparams.pii_viterbi_e_bias, false) && !std::isfinite(hparams.pii_viterbi_e_bias)) {
+        hparams.pii_viterbi_e_bias = 0.0f;
+    }
 
     // per-arch hparams
     load_arch_hparams(ml);
@@ -3784,7 +3790,7 @@ const char * llama_model_decision_label(const struct llama_model * model, uint32
 }
 
 const char * llama_model_pii_label(const struct llama_model * model, uint32_t i) {
-    if (i < model->pii_labels.size()) {
+    if (model != nullptr && i < model->pii_labels.size()) {
         return model->pii_labels[i].c_str();
     }
 
@@ -3792,20 +3798,11 @@ const char * llama_model_pii_label(const struct llama_model * model, uint32_t i)
 }
 
 float llama_model_pii_bias(const struct llama_model * model, bool entering) {
-    const char * key = entering ? "pii.viterbi_b_bias" : "pii.viterbi_e_bias";
-
-    const auto it = model->gguf_kv.find(key);
-    if (it == model->gguf_kv.end()) {
+    if (model == nullptr) {
         return 0.0f;
     }
 
-    char * endp = nullptr;
-    const float v = std::strtof(it->second.c_str(), &endp);
-    if (endp == it->second.c_str() || !std::isfinite(v)) {
-        return 0.0f;
-    }
-
-    return v;
+    return entering ? model->hparams.pii_viterbi_b_bias : model->hparams.pii_viterbi_e_bias;
 }
 
 llama_rope_type llama_model_rope_type(const llama_model * model) {

@@ -301,6 +301,8 @@ For the full list of features, please refer to [server's changelog](https://gith
 | `--tts-voice VOICE` | voice for audio generation (model-dependent)<br/>see docs/multimodal/tts.md for per-model usage notes |
 | `--tts-speaker-file FNAME` | speaker file path for audio generation |
 | `--tts-speaker-text TEXT` | transcript of --tts-speaker-file, for models that need it to clone the voice<br/>see docs/multimodal/tts.md for per-model usage notes |
+| `--pii-heads FNAME` | PII tracer head weights (heads.safetensors) to use instead of the ones embedded in the model<br/>(env: LLAMA_ARG_PII_HEADS) |
+| `--pii-config FNAME` | PII tracer head config (pii_head_config.json): labels, hidden size and Viterbi biases<br/>(env: LLAMA_ARG_PII_CONFIG) |
 | `--embd-gemma-default` | use default EmbeddingGemma model (note: can download weights from the internet) |
 | `--fim-qwen-1.5b-default` | use default Qwen 2.5 Coder 1.5B (note: can download weights from the internet) |
 | `--fim-qwen-3b-default` | use default Qwen 2.5 Coder 3B (note: can download weights from the internet) |
@@ -1859,16 +1861,18 @@ Request fields:
 
 | field | type | description |
 | --- | --- | --- |
-| `text` | string | single input |
-| `texts` | string[] | batch input, answered under `results` |
+| `text` | string | single input (mutually exclusive with `texts`) |
+| `texts` | string[] | batch input, always answered under `results` (even for a 1-element array; mutually exclusive with `text`) |
 | `return_masked` | bool | default `true`; set `false` to omit `masked_text` |
-| `viterbi_b_bias` | float | override the model's entering-span bias |
-| `viterbi_e_bias` | float | override the model's leaving-span bias |
+| `viterbi_b_bias` | float | finite float override for the model's entering-span bias |
+| `viterbi_e_bias` | float | finite float override for the model's leaving-span bias |
 
-A batch response carries one result object per input plus a `usage` whose
-`prompt_tokens` is the sum over the batch. A text longer than one ubatch is
-rejected with `400`, because the backbone is non-causal and the whole prompt
-must be evaluated at once.
+A batch response carries one result object per input under `results` plus a
+`usage` whose `prompt_tokens` is the sum over the batch. A text longer than
+`min(n_ubatch, n_ctx_slot)` tokens is rejected with `400`, because the backbone
+is non-causal and the whole prompt must be evaluated at once. Literal special
+tokens in input text are tokenized as plain text (`parse_special=false`) so
+untrusted logs/transcripts cannot shift span offsets.
 
 In router mode the endpoint is proxied to the child that owns the model, which
 is loaded on demand by the first request.

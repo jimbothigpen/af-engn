@@ -29,9 +29,8 @@ from conversion import (
 from conversion.qwen import Qwen3Model
 
 
-# These are part of the PiiMaskingModel checkpoint contract, rather than a
-# generic Qwen3 head.  Keep this implementation here until runtime support for
-# the custom tensors and metadata is added to the shared model loader.
+# Canonical PiiMaskingModel BIOES label set used as fallback when config.json
+# does not explicitly list labels / id2label.
 _PII_LABELS = [
     "O",
     "B-private_person", "I-private_person", "E-private_person", "S-private_person",
@@ -64,19 +63,45 @@ def _is_pii_masking_checkpoint(dir_model: Path) -> bool:
 @ModelBase.register_hparams_loader(_is_pii_masking_checkpoint)
 def _load_pii_masking_hparams(dir_model: Path) -> dict[str, Any]:
     import json
+    import math
     with open(dir_model / "config.json", encoding="utf-8") as f:
         config = json.load(f)
     backbone = config.get("backbone")
     if not isinstance(backbone, dict):
         raise ValueError("PiiMaskingModel config is missing a backbone config")
+    # Resolve BIOES labels from config.json when present, else fall back to canonical list.
+    labels: list[str]
+    if isinstance(config.get("labels"), list) and config["labels"] and all(isinstance(x, str) for x in config["labels"]):
+        labels = list(config["labels"])
+    elif isinstance(config.get("id2label"), dict) and config["id2label"]:
+        try:
+            ordered = sorted(((int(k), v) for k, v in config["id2label"].items()), key=lambda kv: kv[0])
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"PiiMaskingModel config has invalid id2label keys: {e}") from e
+        if [k for k, _ in ordered] != list(range(len(ordered))) or not all(isinstance(v, str) for _, v in ordered):
+            raise ValueError("PiiMaskingModel config id2label must map contiguous 0..N-1 indices to strings")
+        labels = [v for _, v in ordered]
+    else:
+        labels = list(_PII_LABELS)
+    num_token_labels = config.get("num_token_labels")
+    if num_token_labels is not None and num_token_labels != len(labels):
+        raise ValueError(
+            f"PiiMaskingModel config num_token_labels ({num_token_labels}) does not match label count ({len(labels)})"
+        )
+    raw_b_bias = config.get("viterbi_b_bias")
+    raw_e_bias = config.get("viterbi_e_bias")
+    b_bias = 0.0 if raw_b_bias is None else float(raw_b_bias)
+    e_bias = 0.0 if raw_e_bias is None else float(raw_e_bias)
+    if not math.isfinite(b_bias) or not math.isfinite(e_bias):
+        raise ValueError("PiiMaskingModel config viterbi biases must be finite numbers")
     # TextModel reads Qwen hparams at the root.  Do not retain the wrapper's
     # model_type/architecture: its tensors are a prefix-wrapped Qwen3 model.
     hparams = dict(backbone)
     hparams["architectures"] = ["PiiMaskingModel"]
     hparams["pii"] = {
-        "labels": _PII_LABELS,
-        "viterbi_b_bias": float(config["viterbi_b_bias"]),
-        "viterbi_e_bias": float(config["viterbi_e_bias"]),
+        "labels": labels,
+        "viterbi_b_bias": b_bias,
+        "viterbi_e_bias": e_bias,
     }
     return hparams
 
@@ -351,7 +376,7 @@ def main() -> None:
         if not is_mistral_format:
             model_architecture = get_model_architecture(hparams, model_type)
             logger.info(f"Model architecture: {model_architecture}")
-            if model_architecture == "PiiMaskingModel":
+            if model_architecture == "PiiMaskingModel" and model_type == ModelType.TEXT:
                 model_class = PiiMaskingModel
             else:
                 try:

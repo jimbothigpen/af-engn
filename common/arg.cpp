@@ -4548,20 +4548,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_examples({LLAMA_EXAMPLE_TTS, LLAMA_EXAMPLE_SERVER}));
     add_opt(common_arg(
-        {"--pii-heads"}, "FNAME",
-        "PII tracer head weights (heads.safetensors) to use instead of the ones embedded in the model",
-        [](common_params & params, const std::string & value) {
-            params.pii_heads = value;
-        }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
-    add_opt(common_arg(
-        {"--pii-config"}, "FNAME",
-        "PII tracer head config (pii_head_config.json): labels, hidden size and Viterbi biases",
-        [](common_params & params, const std::string & value) {
-            params.pii_config = value;
-        }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
-    add_opt(common_arg(
         {"--tts-speaker-file"}, "FNAME",
         "speaker file path for audio generation",
         [](common_params & params, const std::string & value) {
@@ -4576,6 +4562,25 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.tts_speaker_text = value;
         }
     ).set_examples({LLAMA_EXAMPLE_TTS, LLAMA_EXAMPLE_SERVER}));
+
+    //
+    // PII tracer params
+    //
+
+    add_opt(common_arg(
+        {"--pii-heads"}, "FNAME",
+        "PII tracer head weights (heads.safetensors) to use instead of the ones embedded in the model",
+        [](common_params & params, const std::string & value) {
+            params.pii_heads = value;
+        }
+    ).set_env("LLAMA_ARG_PII_HEADS").set_examples({LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
+        {"--pii-config"}, "FNAME",
+        "PII tracer head config (pii_head_config.json): labels, hidden size and Viterbi biases",
+        [](common_params & params, const std::string & value) {
+            params.pii_config = value;
+        }
+    ).set_env("LLAMA_ARG_PII_CONFIG").set_examples({LLAMA_EXAMPLE_SERVER}));
 
     //
     // diffusion params

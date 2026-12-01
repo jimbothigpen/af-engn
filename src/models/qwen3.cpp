@@ -34,10 +34,15 @@ void llama_model_qwen3::load_arch_tensors(llama_model_loader &) {
 
     // PII tracer heads (PiiMaskingModel checkpoints), kept as host F32 and read by the server
     if (hparams.n_pii_labels > 0) {
-        pii_token_cls_head   = create_tensor(tn(LLM_TENSOR_PII_TOKEN_CLS_HEAD,   "weight"), {n_embd, hparams.n_pii_labels}, 0);
-        pii_token_cls_head_b = create_tensor(tn(LLM_TENSOR_PII_TOKEN_CLS_HEAD,   "bias"),   {hparams.n_pii_labels},         0);
-        pii_sensitivity_head   = create_tensor(tn(LLM_TENSOR_PII_SENSITIVITY_HEAD, "weight"), {n_embd, 1}, 0);
-        pii_sensitivity_head_b = create_tensor(tn(LLM_TENSOR_PII_SENSITIVITY_HEAD, "bias"),   {1},         0);
+        pii_token_cls_head     = create_tensor(tn(LLM_TENSOR_PII_TOKEN_CLS_HEAD,   "weight"), {n_embd, hparams.n_pii_labels}, TENSOR_NOT_REQUIRED);
+        pii_token_cls_head_b   = create_tensor(tn(LLM_TENSOR_PII_TOKEN_CLS_HEAD,   "bias"),   {hparams.n_pii_labels},         TENSOR_NOT_REQUIRED);
+        pii_sensitivity_head   = create_tensor(tn(LLM_TENSOR_PII_SENSITIVITY_HEAD, "weight"), {n_embd, 1},                    TENSOR_NOT_REQUIRED);
+        pii_sensitivity_head_b = create_tensor(tn(LLM_TENSOR_PII_SENSITIVITY_HEAD, "bias"),   {1},                            TENSOR_NOT_REQUIRED);
+        for (const ggml_tensor * t : {pii_token_cls_head, pii_token_cls_head_b, pii_sensitivity_head, pii_sensitivity_head_b}) {
+            if (t != nullptr && t->type != GGML_TYPE_F32) {
+                throw std::runtime_error(format("PII head tensor '%s' must be F32, got %s", t->name, ggml_type_name(t->type)));
+            }
+        }
     }
 
     for (int i = 0; i < n_layer; ++i) {

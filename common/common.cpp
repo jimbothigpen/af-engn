@@ -1279,6 +1279,31 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     auto mparams = common_model_params_to_llama(params);
     auto cparams = common_context_params_to_llama(params);
 
+    auto apply_pii_embedding_mode = [&]() {
+        if (params.pooling_type != LLAMA_POOLING_TYPE_UNSPECIFIED && params.pooling_type != LLAMA_POOLING_TYPE_NONE) {
+            LOG_WRN("PII tracer requires per-token embeddings with no pooling; overriding --pooling=%d to none\n", (int) params.pooling_type);
+        }
+        params.embedding    = true;
+        params.pooling_type = LLAMA_POOLING_TYPE_NONE;
+
+        cparams.embeddings            = true;
+        cparams.pooling_type          = LLAMA_POOLING_TYPE_NONE;
+        cparams.n_outputs_max         = cparams.n_batch;
+        cparams.n_outputs_max_per_seq = 1;
+        if (cparams.n_batch > cparams.n_ubatch) {
+            LOG_WRN("PII tracer enabled: setting n_batch = n_ubatch = %u\n", cparams.n_ubatch);
+            cparams.n_batch = cparams.n_ubatch;
+            params.n_batch  = params.n_ubatch;
+            cparams.n_outputs_max = cparams.n_batch;
+        }
+    };
+
+    const bool pii_sidecar = !params.pii_heads.empty();
+    if (pii_sidecar) {
+        apply_pii_embedding_mode();
+        LOG_INF("%s", "PII tracer heads specified via --pii-heads, enabling per-token embedding mode\n");
+    }
+
     common_fit_apply(params, mparams, cparams);
 
     llama_model * model = common_model_load(params.model.get_paths(), mparams);
@@ -1316,15 +1341,8 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     }
 
     // a PII tracer reads one hidden state per token, so it needs the embeddings output with no pooling
-    if (!params.pii_heads.empty() || llama_model_pii_label(model, 0) != nullptr) {
-        params.embedding    = true;
-        params.pooling_type = LLAMA_POOLING_TYPE_NONE;
-
-        cparams.embeddings            = true;
-        cparams.pooling_type          = LLAMA_POOLING_TYPE_NONE;
-        cparams.n_outputs_max         = cparams.n_batch;
-        cparams.n_outputs_max_per_seq = 1;
-
+    if (!pii_sidecar && llama_model_pii_label(model, 0) != nullptr) {
+        apply_pii_embedding_mode();
         LOG_INF("%s", "PII tracer model reads the per-token embeddings output, enabling embedding mode\n");
     }
 

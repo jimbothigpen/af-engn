@@ -1603,7 +1603,7 @@ json server_task_result_pii::to_json() {
         {"spans",       spans},
         {"sensitivity", pii.has_sensitivity ? json(pii.sensitivity) : json(nullptr)},
     };
-    if (!pii.masked_text.empty()) {
+    if (pii.has_masked) {
         res["masked"] = pii.masked_text;
     }
     return res;

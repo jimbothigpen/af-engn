@@ -39,7 +39,59 @@ const std::vector<std::string> & canonical_labels() {
     return labels;
 }
 
-const char * k_whitespace = " \t\n";
+bool is_span_whitespace(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+bool all_finite(const std::vector<float> & v) {
+    for (const float x : v) {
+        if (!std::isfinite(x)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// RFC 3629 UTF-8 sequence length at text[b]; returns 1 for any invalid/truncated byte
+size_t utf8_seq_len(const std::string & text, size_t b) {
+    const size_t n = text.size();
+    const unsigned char c0 = (unsigned char) text[b];
+    if (c0 < 0x80) {
+        return 1;
+    }
+    if (c0 >= 0xC2 && c0 <= 0xDF) {
+        if (b + 1 < n && ((unsigned char) text[b + 1] & 0xC0) == 0x80) {
+            return 2;
+        }
+        return 1;
+    }
+    if (c0 >= 0xE0 && c0 <= 0xEF) {
+        if (b + 2 < n) {
+            const unsigned char c1 = (unsigned char) text[b + 1];
+            const unsigned char c2 = (unsigned char) text[b + 2];
+            if ((c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 &&
+                !(c0 == 0xE0 && c1 < 0xA0) &&
+                !(c0 == 0xED && c1 > 0x9F)) {
+                return 3;
+            }
+        }
+        return 1;
+    }
+    if (c0 >= 0xF0 && c0 <= 0xF4) {
+        if (b + 3 < n) {
+            const unsigned char c1 = (unsigned char) text[b + 1];
+            const unsigned char c2 = (unsigned char) text[b + 2];
+            const unsigned char c3 = (unsigned char) text[b + 3];
+            if ((c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 && (c3 & 0xC0) == 0x80 &&
+                !(c0 == 0xF0 && c1 < 0x90) &&
+                !(c0 == 0xF4 && c1 > 0x8F)) {
+                return 4;
+            }
+        }
+        return 1;
+    }
+    return 1;
+}
 
 float sigmoid(float x) {
     if (x >= 0.0f) {
@@ -84,8 +136,8 @@ std::vector<uint8_t> read_file_bytes(const std::string & path) {
 //
 
 struct byte_char_map {
-    std::vector<int32_t> boundary; // codepoint index of the character that starts at this byte
-    std::vector<size_t>  offset;   // byte offset of the first byte of each codepoint
+    std::vector<int32_t> boundary; // codepoint index of the character containing each byte (boundary[n] = total codepoints)
+    std::vector<size_t>  offset;   // byte offset of the first byte of each codepoint (offset[total] = n)
 
     void build(const std::string & text) {
         const size_t n = text.size();
@@ -94,24 +146,8 @@ struct byte_char_map {
         int32_t k = 0;
         size_t b = 0;
         while (b < n) {
-            boundary[b] = k;
             offset.push_back(b);
-            size_t len = 1;
-            const unsigned char c = (unsigned char) text[b];
-            if ((c & 0xE0) == 0xC0) {
-                len = 2;
-            } else if ((c & 0xF0) == 0xE0) {
-                len = 3;
-            } else if ((c & 0xF8) == 0xF0) {
-                len = 4;
-            }
-            for (size_t j = 1; j < len; ++j) {
-                const size_t p = b + j;
-                if (p >= n || ((unsigned char) text[p] & 0xC0) != 0x80) {
-                    len = j;
-                    break;
-                }
-            }
+            const size_t len = utf8_seq_len(text, b);
             // continuation bytes map to the character that contains them
             for (size_t j = 0; j < len && b + j < n; ++j) {
                 boundary[b + j] = k;
@@ -120,12 +156,25 @@ struct byte_char_map {
             ++k;
         }
         boundary[n] = k;
+        offset.push_back(n);
+    }
+
+    int32_t start_of(size_t byte_start) const {
+        return boundary[byte_start];
     }
 
     int32_t end_of(size_t byte_end) const {
-        // byte_end is one past the last byte of the span; the codepoint index of
-        // the character that starts there is the exclusive end
-        return boundary[byte_end];
+        // byte_end is one past the last byte of the span; if it lands inside a
+        // multi-byte codepoint (split BPE token), snap outward to include the full codepoint
+        const size_t n = boundary.size() - 1;
+        if (byte_end >= n) {
+            return boundary[n];
+        }
+        const int32_t cp = boundary[byte_end];
+        if (offset[(size_t) cp] < byte_end) {
+            return cp + 1;
+        }
+        return cp;
     }
 
     // byte offset of the first byte of codepoint c (the end of the text when c == size)
@@ -145,18 +194,18 @@ struct byte_span {
     size_t end   = 0;
 };
 
-// map each token to the bytes it occupies in the original text
-//
-// llama_token_to_piece() of a byte-level BPE vocab returns the raw bytes of the
-// token, so the pieces of the prompt concatenate to the prompt itself. Walk the
-// pieces contiguously and fall back to a forward search when a piece does not
-// line up (special tokens, merged normalized forms).
-std::vector<byte_span> token_byte_offsets(
-        const std::string & text,
+struct decoded_piece {
+    std::string bytes;
+    bool        from_special = false;
+};
+
+std::vector<decoded_piece> tokens_to_pieces(
         const std::vector<llama_token> & tokens,
         const llama_vocab * vocab) {
-    std::vector<byte_span> out(tokens.size());
-    size_t pos = 0;
+    std::vector<decoded_piece> out(tokens.size());
+    if (vocab == nullptr) {
+        return out;
+    }
     for (size_t i = 0; i < tokens.size(); ++i) {
         std::string piece;
         piece.resize(64);
@@ -165,7 +214,36 @@ std::vector<byte_span> token_byte_offsets(
             piece.resize((size_t) -got);
             got = llama_token_to_piece(vocab, tokens[i], &piece[0], (int32_t) piece.size(), 0, false);
         }
+        bool from_special = false;
+        if (got == 0) {
+            piece.resize(64);
+            got = llama_token_to_piece(vocab, tokens[i], &piece[0], (int32_t) piece.size(), 0, true);
+            if (got < 0) {
+                piece.resize((size_t) -got);
+                got = llama_token_to_piece(vocab, tokens[i], &piece[0], (int32_t) piece.size(), 0, true);
+            }
+            from_special = got > 0;
+        }
         piece.resize(got > 0 ? (size_t) got : 0);
+        out[i] = {std::move(piece), from_special};
+    }
+    return out;
+}
+
+// map each token piece to the bytes it occupies in the original text
+//
+// llama_token_to_piece() of a byte-level BPE vocab returns the raw bytes of the
+// token, so the pieces of the prompt concatenate to the prompt itself. Walk the
+// pieces contiguously and fall back to a forward search when a non-special piece
+// does not line up (merged normalized forms). Special tokens only advance pos if
+// they match literally at pos (so synthetic BOS/EOS do not jump forward).
+std::vector<byte_span> pieces_byte_offsets(
+        const std::string & text,
+        const std::vector<decoded_piece> & pieces) {
+    std::vector<byte_span> out(pieces.size());
+    size_t pos = 0;
+    for (size_t i = 0; i < pieces.size(); ++i) {
+        const std::string & piece = pieces[i].bytes;
         if (piece.empty()) {
             out[i] = {pos, pos};
             continue;
@@ -173,6 +251,10 @@ std::vector<byte_span> token_byte_offsets(
         if (pos + piece.size() <= text.size() && text.compare(pos, piece.size(), piece) == 0) {
             out[i] = {pos, pos + piece.size()};
             pos += piece.size();
+            continue;
+        }
+        if (pieces[i].from_special) {
+            out[i] = {pos, pos};
             continue;
         }
         const size_t found = text.find(piece, pos);
@@ -187,10 +269,10 @@ std::vector<byte_span> token_byte_offsets(
 }
 
 void strip_span_whitespace(const std::string & text, byte_span & span) {
-    while (span.start < span.end && std::strchr(k_whitespace, text[span.start]) != nullptr) {
+    while (span.start < span.end && is_span_whitespace(text[span.start])) {
         ++span.start;
     }
-    while (span.end > span.start && std::strchr(k_whitespace, text[span.end - 1]) != nullptr) {
+    while (span.end > span.start && is_span_whitespace(text[span.end - 1])) {
         --span.end;
     }
 }
@@ -219,6 +301,9 @@ bool host_f32_tensor(const ggml_tensor * t, int64_t expect_ne0, int64_t expect_n
     const size_t n = (size_t) (expect_ne0 * expect_ne1);
     out.resize(n);
     ggml_backend_tensor_get(t, out.data(), 0, n * sizeof(float));
+    if (!all_finite(out)) {
+        throw std::runtime_error("PII: non-finite values in embedded tensor '" + std::string(t->name) + "'");
+    }
     return true;
 }
 
@@ -319,16 +404,24 @@ pii_heads load_heads_safetensors(const std::string & path, int64_t hidden, int64
             numel *= r.shape[k];
         }
         const common_json & offs = e.at("data_offsets");
-        if (!offs.is_array() || offs.size() != 2 || !offs[0].is_number() || !offs[1].is_number()) {
+        if (!offs.is_array() || offs.size() != 2 || !offs[0].is_number_integer() || !offs[1].is_number_integer()) {
             throw std::runtime_error("PII: bad data_offsets for '" + std::string(r.key) + "': " + path);
         }
-        const uint64_t s = offs[0].get<unsigned long long>();
-        const uint64_t t = offs[1].get<unsigned long long>();
+        const long long s_raw = offs[0].get<long long>();
+        const long long t_raw = offs[1].get<long long>();
+        if (s_raw < 0 || t_raw < 0) {
+            throw std::runtime_error("PII: negative data_offsets for '" + std::string(r.key) + "': " + path);
+        }
+        const uint64_t s = (uint64_t) s_raw;
+        const uint64_t t = (uint64_t) t_raw;
         if (s > t || t > data_len || t - s != (uint64_t) numel * 4) {
             throw std::runtime_error("PII: out-of-range data_offsets for '" + std::string(r.key) + "': " + path);
         }
         std::vector<float> tmp((size_t) numel);
         std::memcpy(tmp.data(), bytes.data() + data_off + s, (size_t) numel * 4);
+        if (!all_finite(tmp)) {
+            throw std::runtime_error("PII: non-finite values in safetensors tensor '" + std::string(r.key) + "': " + path);
+        }
         *r.dst = std::move(tmp);
     }
 
@@ -600,8 +693,16 @@ pii_config parse_config(const std::string & path) {
         }
         validate_labels(cfg.labels);
         cfg.has_labels = true;
-        if (j.contains("num_token_labels") && j.at("num_token_labels").is_number_integer() &&
-            j.at("num_token_labels").get<long long>() != (long long) cfg.labels.size()) {
+    }
+    if (j.contains("num_token_labels")) {
+        if (!j.at("num_token_labels").is_number_integer()) {
+            throw std::runtime_error("PII: num_token_labels must be an integer: " + path);
+        }
+        const long long n_tok_labels = j.at("num_token_labels").get<long long>();
+        if (n_tok_labels <= 0) {
+            throw std::runtime_error("PII: num_token_labels must be positive: " + path);
+        }
+        if (cfg.has_labels && n_tok_labels != (long long) cfg.labels.size()) {
             throw std::runtime_error("PII: num_token_labels does not match labels: " + path);
         }
     }
@@ -609,7 +710,11 @@ pii_config parse_config(const std::string & path) {
         if (!j.at("hidden_size").is_number_integer()) {
             throw std::runtime_error("PII: hidden_size must be an integer: " + path);
         }
-        cfg.hidden_size = (int64_t) j.at("hidden_size").get<long long>();
+        const long long hs = j.at("hidden_size").get<long long>();
+        if (hs <= 0) {
+            throw std::runtime_error("PII: hidden_size must be positive: " + path);
+        }
+        cfg.hidden_size = (int64_t) hs;
     }
     for (const char * key : {"viterbi_b_bias", "viterbi_e_bias"}) {
         if (!j.contains(key)) {
@@ -619,14 +724,15 @@ pii_config parse_config(const std::string & path) {
             throw std::runtime_error("PII: " + std::string(key) + " must be a number: " + path);
         }
         const double v = j.at(key).get<double>();
-        if (!std::isfinite(v)) {
-            throw std::runtime_error("PII: " + std::string(key) + " is not finite: " + path);
+        const float  f = (float) v;
+        if (!std::isfinite(v) || !std::isfinite(f)) {
+            throw std::runtime_error("PII: " + std::string(key) + " is not a finite float: " + path);
         }
         if (std::string(key) == "viterbi_b_bias") {
-            cfg.b_bias     = (float) v;
+            cfg.b_bias     = f;
             cfg.has_b_bias = true;
         } else {
-            cfg.e_bias     = (float) v;
+            cfg.e_bias     = f;
             cfg.has_e_bias = true;
         }
     }
@@ -654,12 +760,8 @@ struct server_pii_context::impl {
     float b_bias = 0.0f;
     float e_bias = 0.0f;
 
-    void init(const llama_model * model, const std::string & heads_path, const std::string & config_path) {
+    void init_common(const llama_model * model, int64_t n_embd_out, const std::string & heads_path, const std::string & config_path) {
         on = false;
-        if (model == nullptr) {
-            return;
-        }
-        const int64_t n_embd_out = llama_model_n_embd_out(model);
         if (n_embd_out <= 0) {
             return;
         }
@@ -668,7 +770,7 @@ struct server_pii_context::impl {
         if (!config_path.empty()) {
             cfg = parse_config(config_path);
         }
-        if (cfg.has_labels && cfg.hidden_size > 0 && cfg.hidden_size != n_embd_out) {
+        if (cfg.hidden_size > 0 && cfg.hidden_size != n_embd_out) {
             throw std::runtime_error("PII: config hidden_size does not match the model");
         }
 
@@ -677,8 +779,10 @@ struct server_pii_context::impl {
         if (cfg.has_labels) {
             labels = cfg.labels;
         } else {
-            for (uint32_t i = 0; llama_model_pii_label(model, i) != nullptr; ++i) {
-                labels.push_back(llama_model_pii_label(model, i));
+            if (model != nullptr) {
+                for (uint32_t i = 0; llama_model_pii_label(model, i) != nullptr; ++i) {
+                    labels.push_back(llama_model_pii_label(model, i));
+                }
             }
             if (labels.empty()) {
                 labels = canonical_labels();
@@ -690,21 +794,24 @@ struct server_pii_context::impl {
 
         hidden = n_embd_out;
 
-        b_bias = cfg.has_b_bias ? cfg.b_bias : llama_model_pii_bias(model, true);
-        e_bias = cfg.has_e_bias ? cfg.e_bias : llama_model_pii_bias(model, false);
+        b_bias = cfg.has_b_bias ? cfg.b_bias : (model != nullptr ? llama_model_pii_bias(model, true)  : 0.0f);
+        e_bias = cfg.has_e_bias ? cfg.e_bias : (model != nullptr ? llama_model_pii_bias(model, false) : 0.0f);
 
         dec.init(lab.labels, b_bias, e_bias);
 
         // heads: external sidecar, or the F32 tensors embedded in the GGUF
         if (!heads_path.empty()) {
             heads = load_heads_safetensors(heads_path, hidden, num_labels);
-        } else {
-            heads.ok       = false;
-            heads.hidden   = hidden;
+        } else if (model != nullptr) {
+            heads.ok         = false;
+            heads.hidden     = hidden;
             heads.num_labels = num_labels;
-            heads.ok       = lookup_embedded_heads(model, hidden, num_labels, heads);
+            heads.ok         = lookup_embedded_heads(model, hidden, num_labels, heads);
         }
         if (!heads.ok) {
+            if (!config_path.empty()) {
+                throw std::runtime_error("PII: --pii-config was provided but no PII head weights were found (pass --pii-heads or use a GGUF with embedded PII heads)");
+            }
             // no heads at all: a model without PII metadata, not an error
             on = false;
             return;
@@ -713,37 +820,66 @@ struct server_pii_context::impl {
         on = true;
     }
 
-    bool process(
+    void init(const llama_model * model, const std::string & heads_path, const std::string & config_path) {
+        on = false;
+        if (model == nullptr) {
+            return;
+        }
+        init_common(model, llama_model_n_embd_out(model), heads_path, config_path);
+    }
+
+    void init_from_files(int32_t hidden_size, const std::string & heads_path, const std::string & config_path) {
+        if (hidden_size <= 0) {
+            throw std::runtime_error("PII: hidden_size must be positive");
+        }
+        if (heads_path.empty()) {
+            throw std::runtime_error("PII: heads_path is required for standalone init");
+        }
+        init_common(nullptr, (int64_t) hidden_size, heads_path, config_path);
+    }
+
+    bool process_decoded(
             const std::string & text,
-            const std::vector<llama_token> & tokens,
+            const std::vector<decoded_piece> & pieces,
             const std::vector<float> & embeddings,
             const server_pii_params & params,
             server_pii_result & out,
             std::string & err) const {
-        const size_t T = tokens.size();
+        const size_t T = pieces.size();
         if (T > 0 && embeddings.size() != T * (size_t) hidden) {
             err = "PII: embedding size mismatch: expected " +
                   std::to_string(T * (size_t) hidden) + " got " + std::to_string(embeddings.size());
             return false;
         }
-        out.n_tokens = (int32_t) T;
+        out.spans.clear();
+        out.masked_text.clear();
+        out.has_masked = false;
+        out.n_tokens   = (int32_t) T;
         if (T == 0) {
             out.has_sensitivity = true;
             out.sensitivity     = sigmoid(heads.sens_bias);
             if (params.return_masked) {
                 out.masked_text = text;
+                out.has_masked  = true;
             }
             return true;
         }
 
         const int C = (int) num_labels;
 
-        // per-request transition biases
-        viterbi_decoder dec = this->dec;
+        // per-request transition biases (avoid copying decoder when not overridden)
+        const viterbi_decoder * active_dec = &this->dec;
+        std::optional<viterbi_decoder> custom_dec;
         if (params.viterbi_b_bias.has_value() || params.viterbi_e_bias.has_value()) {
-            dec.init(lab.labels,
-                     params.viterbi_b_bias.value_or(b_bias),
-                     params.viterbi_e_bias.value_or(e_bias));
+            const float req_b = params.viterbi_b_bias.value_or(b_bias);
+            const float req_e = params.viterbi_e_bias.value_or(e_bias);
+            if (!std::isfinite(req_b) || !std::isfinite(req_e)) {
+                err = "PII: viterbi bias override must be finite";
+                return false;
+            }
+            custom_dec.emplace();
+            custom_dec->init(lab.labels, req_b, req_e);
+            active_dec = &(*custom_dec);
         }
 
         // logits[T, C] = emb[T, hidden] @ token_weight^T + token_bias
@@ -763,11 +899,11 @@ struct server_pii_context::impl {
 
         byte_char_map cmap;
         cmap.build(text);
-        const std::vector<byte_span> toff = token_byte_offsets(text, tokens, vocab);
+        const std::vector<byte_span> toff = pieces_byte_offsets(text, pieces);
 
-        const std::vector<int> path = viterbi_decode(dec, logits, T);
+        const std::vector<int> path = viterbi_decode(*active_dec, logits, T);
 
-        std::vector<raw_span> spans = path_to_spans(dec, path, logits, toff);
+        std::vector<raw_span> spans = path_to_spans(*active_dec, path, logits, toff);
         for (raw_span & sp : spans) {
             strip_span_whitespace(text, sp.bytes);
         }
@@ -778,16 +914,30 @@ struct server_pii_context::impl {
             return a.bytes.start < b.bytes.start;
         });
 
-        out.spans.clear();
         out.spans.reserve(spans.size());
+        int32_t last_end_cp = 0;
         for (const raw_span & sp : spans) {
+            int32_t start_cp = cmap.start_of(sp.bytes.start);
+            int32_t end_cp   = cmap.end_of(sp.bytes.end);
+            if (start_cp < last_end_cp) {
+                start_cp = last_end_cp;
+            }
+            if (start_cp >= end_cp) {
+                continue;
+            }
+            const size_t byte_start = cmap.byte_of(start_cp);
+            const size_t byte_end   = cmap.byte_of(end_cp);
+            if (byte_start >= byte_end) {
+                continue;
+            }
             server_pii_span e;
             e.label = sp.label;
-            e.start = cmap.boundary[sp.bytes.start];
-            e.end   = cmap.end_of(sp.bytes.end);
-            e.text  = text.substr(sp.bytes.start, sp.bytes.end - sp.bytes.start);
+            e.start = start_cp;
+            e.end   = end_cp;
+            e.text  = text.substr(byte_start, byte_end - byte_start);
             e.score = sp.score;
             out.spans.push_back(std::move(e));
+            last_end_cp = end_cp;
         }
 
         // sensitivity = sigmoid(mean(emb, dim=0) @ sens_weight + sens_bias)
@@ -809,13 +959,40 @@ struct server_pii_context::impl {
                 for (char & c : upper) {
                     c = (char) std::toupper((unsigned char) c);
                 }
-                masked.replace((size_t) cmap.byte_of(it->start),
-                               (size_t) cmap.byte_of(it->end) - (size_t) cmap.byte_of(it->start),
-                               "[" + upper + "]");
+                const size_t b0 = cmap.byte_of(it->start);
+                const size_t b1 = cmap.byte_of(it->end);
+                masked.replace(b0, b1 - b0, "[" + upper + "]");
             }
             out.masked_text = std::move(masked);
+            out.has_masked  = true;
         }
         return true;
+    }
+
+    bool process(
+            const std::string & text,
+            const std::vector<llama_token> & tokens,
+            const std::vector<float> & embeddings,
+            const server_pii_params & params,
+            server_pii_result & out,
+            std::string & err) const {
+        const std::vector<decoded_piece> pieces = tokens_to_pieces(tokens, vocab);
+        return process_decoded(text, pieces, embeddings, params, out, err);
+    }
+
+    bool process_pieces(
+            const std::string & text,
+            const std::vector<std::string> & raw_pieces,
+            const std::vector<float> & embeddings,
+            const server_pii_params & params,
+            server_pii_result & out,
+            std::string & err) const {
+        std::vector<decoded_piece> pieces;
+        pieces.reserve(raw_pieces.size());
+        for (const std::string & s : raw_pieces) {
+            pieces.push_back({s, false});
+        }
+        return process_decoded(text, pieces, embeddings, params, out, err);
     }
 };
 
@@ -826,6 +1003,13 @@ void server_pii_context::init(const llama_model * model, const std::string & hea
     auto p = std::make_shared<impl>();
     p->vocab = model == nullptr ? nullptr : llama_model_get_vocab(model);
     p->init(model, heads_path, config_path);
+    state = p;
+}
+
+void server_pii_context::init_from_files(int32_t hidden_size, const std::string & heads_path, const std::string & config_path, const llama_vocab * vocab) {
+    auto p = std::make_shared<impl>();
+    p->vocab = vocab;
+    p->init_from_files(hidden_size, heads_path, config_path);
     state = p;
 }
 
@@ -849,4 +1033,18 @@ bool server_pii_context::process(
         return false;
     }
     return state->process(text, tokens, embeddings, params, out, err);
+}
+
+bool server_pii_context::process_pieces(
+        const std::string & text,
+        const std::vector<std::string> & pieces,
+        const std::vector<float> & embeddings,
+        const server_pii_params & params,
+        server_pii_result & out,
+        std::string & err) const {
+    if (!enabled()) {
+        err = "PII: tracer is not enabled for this model";
+        return false;
+    }
+    return state->process_pieces(text, pieces, embeddings, params, out, err);
 }

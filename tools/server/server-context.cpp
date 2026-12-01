@@ -7264,16 +7264,23 @@ std::unique_ptr<server_res_generator> server_routes::handle_pii_impl(const serve
 
     const json body = json::parse(req.body);
 
-    // "text" first, "texts" (batch) second, mirroring the rerank endpoint
+    // "text" (single) or "texts" (batch), mutually exclusive
+    const bool has_text  = body.contains("text");
+    const bool has_texts = body.contains("texts");
+    if (has_text && has_texts) {
+        res->error(format_error_response("specify either \"text\" or \"texts\", not both", ERROR_TYPE_INVALID_REQUEST));
+        return res;
+    }
+
+    const bool is_batch = has_texts;
     std::vector<std::string> texts;
-    if (body.contains("text")) {
+    if (has_text) {
         if (!body.at("text").is_string()) {
             res->error(format_error_response("\"text\" must be a string", ERROR_TYPE_INVALID_REQUEST));
             return res;
         }
         texts.push_back(body.at("text").get<std::string>());
-    }
-    if (body.contains("texts")) {
+    } else if (has_texts) {
         if (!body.at("texts").is_array()) {
             res->error(format_error_response("\"texts\" must be an array of strings", ERROR_TYPE_INVALID_REQUEST));
             return res;
@@ -7291,7 +7298,14 @@ std::unique_ptr<server_res_generator> server_routes::handle_pii_impl(const serve
         return res;
     }
 
-    bool return_masked = json_value(body, "return_masked", true);
+    bool return_masked = true;
+    if (body.contains("return_masked")) {
+        if (!body.at("return_masked").is_boolean()) {
+            res->error(format_error_response("\"return_masked\" must be a boolean", ERROR_TYPE_INVALID_REQUEST));
+            return res;
+        }
+        return_masked = body.at("return_masked").get<bool>();
+    }
     server_pii_params base_params;
     base_params.return_masked = return_masked;
     if (body.contains("viterbi_b_bias")) {
@@ -7299,20 +7313,33 @@ std::unique_ptr<server_res_generator> server_routes::handle_pii_impl(const serve
             res->error(format_error_response("\"viterbi_b_bias\" must be a number", ERROR_TYPE_INVALID_REQUEST));
             return res;
         }
-        base_params.viterbi_b_bias = (float) body.at("viterbi_b_bias").get<double>();
+        const float b = (float) body.at("viterbi_b_bias").get<double>();
+        if (!std::isfinite(b)) {
+            res->error(format_error_response("\"viterbi_b_bias\" must be a finite float", ERROR_TYPE_INVALID_REQUEST));
+            return res;
+        }
+        base_params.viterbi_b_bias = b;
     }
     if (body.contains("viterbi_e_bias")) {
         if (!body.at("viterbi_e_bias").is_number()) {
             res->error(format_error_response("\"viterbi_e_bias\" must be a number", ERROR_TYPE_INVALID_REQUEST));
             return res;
         }
-        base_params.viterbi_e_bias = (float) body.at("viterbi_e_bias").get<double>();
+        const float e = (float) body.at("viterbi_e_bias").get<double>();
+        if (!std::isfinite(e)) {
+            res->error(format_error_response("\"viterbi_e_bias\" must be a finite float", ERROR_TYPE_INVALID_REQUEST));
+            return res;
+        }
+        base_params.viterbi_e_bias = e;
     }
 
-    // the heads read one hidden state per token in a single ubatch
+    // the heads read one hidden state per token in a single ubatch, bounded by both n_ubatch and per-slot n_ctx
     // the tracer's tokenizer adds no BOS/EOS, the per-token heads were trained without them
-    const int32_t n_ubatch = ctx_server.n_ubatch();
-    const bool add_special = false;
+    const int32_t n_ubatch    = ctx_server.n_ubatch();
+    const int32_t n_ctx_slot  = meta->slot_n_ctx;
+    const int32_t max_tokens  = n_ctx_slot > 0 ? std::min(n_ubatch, n_ctx_slot) : n_ubatch;
+    const size_t  max_bytes   = (size_t) max_tokens * 256;
+    const bool    add_special = false;
 
     auto & rd = res->rd;
 
@@ -7336,15 +7363,24 @@ std::unique_ptr<server_res_generator> server_routes::handle_pii_impl(const serve
                 res->error(format_error_response("input text cannot be empty", ERROR_TYPE_INVALID_REQUEST));
                 return res;
             }
-            llama_tokens tokens = common_tokenize(ctx_server.vocab, text, add_special, true);
+            if (text.size() > max_bytes) {
+                res->error(format_error_response(
+                    string_format("input text is %zu bytes, exceeding the maximum size for %d tokens",
+                                  text.size(), (int) max_tokens),
+                    ERROR_TYPE_INVALID_REQUEST));
+                return res;
+            }
+            // parse_special=false treats literal special tokens (e.g. <|endoftext|>) in untrusted text as normal bytes
+            llama_tokens tokens = common_tokenize(ctx_server.vocab, text, add_special, false);
             if (tokens.empty()) {
                 res->error(format_error_response("input text has no tokens", ERROR_TYPE_INVALID_REQUEST));
                 return res;
             }
-            if ((int32_t) tokens.size() > n_ubatch) {
+            if ((int32_t) tokens.size() > max_tokens) {
                 res->error(format_error_response(
                     string_format("input is %d tokens, the PII tracer reads at most %d tokens "
-                                  "(increase --ubatch-size)", (int) tokens.size(), (int) n_ubatch),
+                                  "(n_ubatch=%d, n_ctx_slot=%d)",
+                                  (int) tokens.size(), (int) max_tokens, (int) n_ubatch, (int) n_ctx_slot),
                     ERROR_TYPE_INVALID_REQUEST));
                 return res;
             }
@@ -7380,7 +7416,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_pii_impl(const serve
 
     json root = json::object();
     root["model"] = model_name;
-    if (responses.size() == 1) {
+    if (!is_batch) {
         const json & r = responses[0];
         root["sensitivity"] = r.at("sensitivity");
         root["spans"]       = r.at("spans");

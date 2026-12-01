@@ -38,6 +38,7 @@ struct server_pii_result {
     std::vector<server_pii_span> spans;
     float       sensitivity     = 0.0f;
     bool        has_sensitivity = false;
+    bool        has_masked      = false;
     std::string masked_text;
     int32_t     n_tokens = 0;
 };
@@ -61,6 +62,10 @@ public:
     // a model without PII heads yields a disabled context, not an error
     void init(const llama_model * model, const std::string & heads_path = "", const std::string & config_path = "");
 
+    // standalone initialization from external heads/config files (without a GGUF model),
+    // primarily for unit testing the CPU heads, Viterbi decoder, and span mapper
+    void init_from_files(int32_t hidden_size, const std::string & heads_path, const std::string & config_path = "", const llama_vocab * vocab = nullptr);
+
     bool enabled() const;
 
     // number of hidden elements per token the heads consume (0 when disabled)
@@ -72,6 +77,15 @@ public:
     bool process(
             const std::string & text,
             const std::vector<llama_token> & tokens,
+            const std::vector<float> & embeddings,
+            const server_pii_params & params,
+            server_pii_result & out,
+            std::string & err) const;
+
+    // same as process(), accepting pre-decoded token byte pieces directly (for unit tests)
+    bool process_pieces(
+            const std::string & text,
+            const std::vector<std::string> & pieces,
             const std::vector<float> & embeddings,
             const server_pii_params & params,
             server_pii_result & out,
