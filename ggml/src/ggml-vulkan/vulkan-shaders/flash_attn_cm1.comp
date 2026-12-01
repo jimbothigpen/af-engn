@@ -54,7 +54,10 @@ shared FLOAT_TYPEV4 Psh[psh_size >= qchunk_size ? psh_size : qchunk_size];
 
 // Avoid padding for hsk==256 to make it fit in 48KB shmem.
 const uint32_t sfshstride = (HSK <= 128) ? (Br / 4 + 2) : Br / 4;
-shared ACC_TYPEV4 sfsh[Bc * sfshstride];
+const uint32_t osh_stride = row_split * MatBr / 4;
+const uint32_t pv_sfsh_elems = (q_tiles > 1) ? (Br * osh_stride) : 0;
+const uint32_t sfsh_elems = (pv_sfsh_elems > Bc * sfshstride) ? pv_sfsh_elems : (Bc * sfshstride);
+shared ACC_TYPEV4 sfsh[sfsh_elems];
 
 const uint32_t D_pad = HSK_pad > HSV_pad ? HSK_pad : HSV_pad;
 const uint32_t kvsh_stride = (SHMEM_STAGING != 0 ? D_pad : MatBr) / 4 + 2;
@@ -65,20 +68,9 @@ shared FLOAT_TYPEV4 kvsh[(kvsh_stride >= vsh_stride) ? (Bc * kvsh_stride) : (Bc 
 shared ACC_TYPE slope[Br];
 
 // row-tiled builds stage the PV result through sfsh
-const uint32_t osh_stride = row_split * MatBr / 4;
 shared O_TYPEV4 pvsh[q_tiles > 1 ? 2 : Br * osh_stride];
 
 shared vec4 occupancy_limiter[LIMIT_OCCUPANCY_SHMEM > 0 ? LIMIT_OCCUPANCY_SHMEM : 1];
-#if defined(FLOAT16) && !defined(ACC_TYPE_MAX)
-const uint32_t pv_per_acc = 2;
-O_TYPEV4 pvsh_load(const uint32_t i) {
-    if (q_tiles == 1) {
-        return pvsh[i];
-    }
-    const uvec2 u = floatBitsToUint(vec2(sfsh[i / 2][(i % 2) * 2], sfsh[i / 2][(i % 2) * 2 + 1]));
-    return O_TYPEV4(unpackFloat2x16(u.x), unpackFloat2x16(u.y));
-}
-#else
 const uint32_t pv_per_acc = 1;
 O_TYPEV4 pvsh_load(const uint32_t i) {
     if (q_tiles == 1) {
@@ -86,7 +78,6 @@ O_TYPEV4 pvsh_load(const uint32_t i) {
     }
     return O_TYPEV4(sfsh[i]);
 }
-#endif
 
 void main() {
 #ifdef NEEDS_INIT_IQ_SHMEM
@@ -774,8 +765,8 @@ void main() {
         const uint d_local = d0 / threads_per_rowgroup;
         [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
             Of[r][d_local] *= O_TYPE(Lfrcp[r]);
-#if defined(FLOAT_TYPE_MAX)
-            Of[r][d_local] = clamp(Of[r][d_local], -FLOAT_TYPE_MAX, FLOAT_TYPE_MAX);
+#if defined(ACC_TYPE_MAX)
+            Of[r][d_local] = clamp(Of[r][d_local], -ACC_TYPE_MAX, ACC_TYPE_MAX);
 #endif
         }
     }
