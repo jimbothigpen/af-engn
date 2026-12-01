@@ -109,8 +109,8 @@ class Inkling2Model(TextModel):
         self._packed_experts: dict[str, gguf.LazyChunkedTensor] = {}
         self._native_experts: dict[str, tuple[gguf.LazyChunkedTensor, np.ndarray]] = {}
         self._preserve_nvfp4 = ftype == gguf.LlamaFileType.GUESSED
-        quant_path = dir_model / "hf_quant_config.json"
-        if quant_path.is_file():
+        quant_path = (dir_model / "hf_quant_config.json") if dir_model is not None else None
+        if quant_path is not None and quant_path.is_file():
             with open(quant_path, encoding="utf-8") as f:
                 groups = json.load(f).get("model", {}).get("parameter_groups", [])
             for group in groups:

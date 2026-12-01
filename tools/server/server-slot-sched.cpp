@@ -427,14 +427,29 @@ server_slot_plan server_slot_sched::select(const std::vector<server_slot_info> &
         }
     }
 
-    // find an empty slot, or the one that has been least recently used
+    // find an empty slot, or prefer an idle slot matching this request's LoRA config, else LRU
     if (ret == nullptr) {
-        const auto free_slots = get_free_slot_infos(slots, 1, -1);
+        const auto free_slots = get_free_slot_infos(slots, slots.size(), -1);
 
         if (!free_slots.empty()) {
-            ret = free_slots[0];
+            const auto target_sig = lora_signature_key(lora);
+            // prefer an empty slot first (already sorted first by get_free_slot_infos),
+            // otherwise prefer an idle slot whose cached LoRA signature matches the incoming request
+            if (free_slots[0]->prompt->n_tokens() == 0) {
+                ret = free_slots[0];
+            } else {
+                for (const auto * cand : free_slots) {
+                    if (lora_signature_key(cand->prompt->lora) == target_sig) {
+                        ret = cand;
+                        break;
+                    }
+                }
+                if (ret == nullptr) {
+                    ret = free_slots[0];
+                }
+            }
 
-            SLT_INF(*ret, "selected slot by LRU, n_tokens = %d, t_last = %" PRId64 "\n", ret->prompt->n_tokens(), ret->t_last_used);
+            SLT_INF(*ret, "selected slot by LRU/LoRA, n_tokens = %d, t_last = %" PRId64 "\n", ret->prompt->n_tokens(), ret->t_last_used);
 
             update_cache = true;
         }

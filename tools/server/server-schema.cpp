@@ -230,13 +230,17 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
 #endif
 
     add((new field_json("lora"))
-        ->set_desc("A list of LoRA adapters to apply to this request. Each entry must have `id` and `scale` fields. Adapters not listed default to scale 0.0")
+        ->add_alias("lora_adapters")
+        ->set_desc("A list of LoRA adapters to apply to this request. Each entry must specify 'id' or 'name' and optional 'scale' (default 1.0). Pass [] to force base model; omit to use server-wide defaults.")
         ->set_handler([&](field_eval_context & ctx, const json & data) {
-            const auto & lora = data.at("lora");
-            if (!lora.is_array()) {
-                throw std::runtime_error("Error: 'lora' must be an array of objects with 'id' and 'scale' fields");
+            const bool has_lora          = data.contains("lora");
+            const bool has_lora_adapters = data.contains("lora_adapters");
+            if (has_lora && has_lora_adapters) {
+                throw std::invalid_argument("specify either 'lora' or 'lora_adapters', not both");
             }
-            ctx.params.lora = parse_lora_request(lora);
+            const auto & lora = has_lora ? data.at("lora") : data.at("lora_adapters");
+            ctx.params.lora_explicit = true;
+            ctx.params.lora = resolve_lora_request(lora, params_base.lora_adapters, 1.0f);
         }));
 
     // sequence breakers for DRY

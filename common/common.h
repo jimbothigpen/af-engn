@@ -54,12 +54,15 @@ struct common_time_meas {
 
 struct common_adapter_lora_info {
     std::string path;
-    float scale;
+    float scale = 1.0f;
 
     std::string task_name;
     std::string prompt_prefix;
 
-    struct llama_adapter_lora * ptr;
+    struct llama_adapter_lora * ptr = nullptr;
+
+    // optional user-defined alias (from `--lora alias=path` or filename stem fallback)
+    std::string name;
 };
 
 using llama_tokens = std::vector<llama_token>;

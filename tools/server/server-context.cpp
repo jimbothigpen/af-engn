@@ -1171,7 +1171,19 @@ private:
 
     bool sleeping = false;
 
+    bool active_ctx_lora_init = false;
+    lora_signature_t active_ctx_lora_sig;
+
     int64_t t_last_load_progress_ms = 0;
+
+    void apply_ctx_lora(std::vector<common_adapter_lora_info> & loras) {
+        const auto sig = lora_signature_key(loras);
+        if (!active_ctx_lora_init || sig != active_ctx_lora_sig) {
+            common_set_adapter_lora(ctx_tgt, loras);
+            active_ctx_lora_sig  = sig;
+            active_ctx_lora_init = true;
+        }
+    }
 
     void destroy() {
         spec.reset();
@@ -1184,6 +1196,9 @@ private:
 
         ctx_tgt = nullptr;
         model_tgt = nullptr;
+
+        active_ctx_lora_init = false;
+        active_ctx_lora_sig.clear();
 
         mtmd_free(mctx);
         mctx = nullptr;
@@ -1360,6 +1375,16 @@ private:
             SRV_ERR("failed to create_context with model '%s'\n", params_base.model.path.c_str());
             return false;
         }
+
+        // if --lora-init-without-apply is set, adapters are loaded into memory with scale 0.0
+        // so omitted per-request "lora" genuinely uses the base model until activated
+        if (params_base.lora_init_without_apply) {
+            for (auto & la : params_base.lora_adapters) {
+                la.scale = 0.0f;
+            }
+        }
+        active_ctx_lora_sig  = lora_signature_key(params_base.lora_adapters);
+        active_ctx_lora_init = true;
 
         vocab = llama_model_get_vocab(model_tgt);
 
@@ -1992,9 +2017,11 @@ private:
         return output;
     }
 
-    // per-request lora if given, otherwise the global config
+    // per-request lora if given (including explicit [] for base model), otherwise the global config
     std::vector<common_adapter_lora_info> get_task_lora(const server_task & task) const {
-        return task.params.lora.empty() ? params_base.lora_adapters : construct_lora_list(task.params.lora);
+        return (task.params.lora_explicit || !task.params.lora.empty())
+            ? construct_lora_list(task.params.lora)
+            : params_base.lora_adapters;
     }
 
     bool launch_slot_with_task(server_slot & slot, server_task && task) {
@@ -3752,18 +3779,7 @@ private:
             }
         }
 
-        try {
-            scoped_timer t(t_pre_decode, n_pre_decode);
-            pre_decode();
-        } catch (const std::exception & e) {
-            SRV_ERR("pre_decode() failed: %s\n", e.what());
-            abort_all_slots("pre_decode() failed: " + std::string(e.what()));
-
-            // the batch is half-built and not rendered, skip now to avoid UB
-            return;
-        }
-
-        // note: TTS slots bypass the shared batch entirely
+        // note: TTS and realtime slots bypass the shared batch entirely
         try {
             process_tts_slots();
         } catch (const std::exception & e) {
@@ -3771,7 +3787,6 @@ private:
             abort_all_slots("process_tts_slots() failed: " + std::string(e.what()));
         }
 
-        // so do the realtime conversations
         try {
             process_realtime_slots();
         } catch (const std::exception & e) {
@@ -3779,66 +3794,147 @@ private:
             abort_all_slots("process_realtime_slots() failed: " + std::string(e.what()));
         }
 
-        GGML_ASSERT(batch.slot_batched || batch.size() == 0);
-
-        if (batch.slot_batched) {
-            auto & slot_batched      = batch.slot_batched;
-            auto & alora_scale       = batch.alora_scale;
-            auto & alora_disabled_id = batch.alora_disabled_id;
-
-            // TODO @ngxson : alora handling is too messy, need to refactor it to be more clear and maintainable
-            // apply lora, only need to do it once per batch
-            common_set_adapter_lora(ctx_tgt, slot_batched->lora);
-
-            // if the lora is temporarily disabled for an alora, re-enable it
-            // for next time
-            if (alora_scale > 0.0f) {
-                SRV_DBG("re-enabling alora with scale %f\n", alora_scale);
-                slot_batched->lora[alora_disabled_id].scale = alora_scale;
-            }
-
-            llama_set_embeddings(ctx_tgt, slot_batched->need_embd());
+        // apply context-shift once per tick across all shared-batch slots
+        try {
+            prepare_ctx_shift();
+        } catch (const std::exception & e) {
+            SRV_ERR("prepare_ctx_shift() failed: %s\n", e.what());
+            abort_all_slots("prepare_ctx_shift() failed: " + std::string(e.what()));
+            return;
         }
 
-        int32_t off_next = 0;
-        int32_t n_batch = llama_n_batch(ctx_tgt);
-        for (int32_t off = 0; off < batch.size(); off = off_next) {
-            const int32_t n_tokens = std::min(n_batch, batch.size() - off);
-            try {
-                scoped_timer t(t_decode, n_decode);
-                // TODO @ngxson : maybe handle n_batch == 1 here instead of inside decode()
+        // group active shared-batch slots by their effective canonical LoRA signature
+        struct lora_micro_group {
+            lora_signature_t sig;
+            std::unordered_set<int> slot_ids;
+        };
+        std::vector<lora_micro_group> groups;
+        bool any_generating = false;
 
-                batch.render(off, n_tokens);
-                bool ok = decode(n_batch, off);
+        auto effective_slot_lora_sig = [&](const server_slot & slot) -> lora_signature_t {
+            if (lora_all_alora(slot.lora) &&
+                (slot.state == SLOT_STATE_STARTED || slot.state == SLOT_STATE_PROCESSING_PROMPT) &&
+                slot.alora_invocation_start > 0 &&
+                (int32_t)(slot.alora_invocation_start - 1) > slot.prompt.n_tokens()) {
+                return {};
+            }
+            return lora_signature_key(slot.lora);
+        };
+
+        iterate(slots, [&](server_slot & slot) {
+            if (!slot.is_processing() || slot.audio_wait) {
+                return;
+            }
+            if (slot.task->type == SERVER_TASK_TYPE_TTS || slot.task->type == SERVER_TASK_TYPE_REALTIME) {
+                return;
+            }
+            if (slot.state == SLOT_STATE_WAIT_OTHER) {
+                return;
+            }
+            if (slot.state == SLOT_STATE_GENERATING) {
+                any_generating = true;
+            }
+            const auto sig = effective_slot_lora_sig(slot);
+            auto it = std::find_if(groups.begin(), groups.end(), [&](const lora_micro_group & g) {
+                return g.sig == sig;
+            });
+            if (it == groups.end()) {
+                groups.push_back({ sig, { slot.id } });
+            } else {
+                it->slot_ids.insert(slot.id);
+            }
+        });
+
+        // run the group matching the currently active context LoRA first to avoid unnecessary context switches
+        if (active_ctx_lora_init && groups.size() > 1) {
+            auto it = std::find_if(groups.begin(), groups.end(), [&](const lora_micro_group & g) {
+                return g.sig == active_ctx_lora_sig;
+            });
+            if (it != groups.end() && it != groups.begin()) {
+                std::rotate(groups.begin(), it, it + 1);
+            }
+        }
+
+        const bool allow_prompts_global = params_base.cont_batching || !any_generating;
+        bool any_decoded = false;
+
+        for (const auto & group : groups) {
+            try {
+                scoped_timer t(t_pre_decode, n_pre_decode);
+                pre_decode(group.slot_ids, allow_prompts_global);
+            } catch (const std::exception & e) {
+                SRV_ERR("pre_decode() failed: %s\n", e.what());
+                abort_all_slots("pre_decode() failed: " + std::string(e.what()));
+                return;
+            }
+
+            GGML_ASSERT(batch.slot_batched || batch.size() == 0);
+
+            if (batch.size() == 0) {
+                continue;
+            }
+            any_decoded = true;
+
+            if (batch.slot_batched) {
+                auto & slot_batched      = batch.slot_batched;
+                auto & alora_scale       = batch.alora_scale;
+                auto & alora_disabled_id = batch.alora_disabled_id;
+
+                // apply lora only when the active context signature changes
+                apply_ctx_lora(slot_batched->lora);
+
+                // if the lora is temporarily disabled for an alora, re-enable it for next time
+                if (alora_scale > 0.0f) {
+                    SRV_DBG("re-enabling alora with scale %f\n", alora_scale);
+                    slot_batched->lora[alora_disabled_id].scale = alora_scale;
+                }
+
+                llama_set_embeddings(ctx_tgt, slot_batched->need_embd());
+            }
+
+            int32_t off_next = 0;
+            int32_t n_batch = llama_n_batch(ctx_tgt);
+            bool group_failed = false;
+            for (int32_t off = 0; off < batch.size(); off = off_next) {
+                const int32_t n_tokens = std::min(n_batch, batch.size() - off);
+                try {
+                    scoped_timer t(t_decode, n_decode);
+
+                    batch.render(off, n_tokens);
+                    bool ok = decode(n_batch, off);
 #ifdef DEBUG_TIMINGS
-                llama_synchronize(ctx_tgt);
+                    llama_synchronize(ctx_tgt);
 #endif
 
-                if (ok) {
-                    // move the head of the batch forward with the number of tokens we just processed
-                    off_next = off + n_tokens;
-
-                    // on successful decode, restore the original batch size
-                    n_batch = llama_n_batch(ctx_tgt);
-                } else {
-                    // try again with the updated n_batch
-                    continue;
+                    if (ok) {
+                        off_next = off + n_tokens;
+                        n_batch = llama_n_batch(ctx_tgt);
+                    } else {
+                        continue;
+                    }
+                } catch (const std::exception & e) {
+                    SRV_ERR("decode() failed: %s\n", e.what());
+                    abort_all_slots("decode() failed: " + std::string(e.what()));
+                    group_failed = true;
+                    break;
                 }
-            } catch (const std::exception & e) {
-                SRV_ERR("decode() failed: %s\n", e.what());
-                abort_all_slots("decode() failed: " + std::string(e.what()));
-                break; // stop any further processing
+
+                try {
+                    scoped_timer t(t_post_decode, n_post_decode);
+                    post_decode(n_tokens, off, &group.slot_ids);
+                } catch (const std::exception & e) {
+                    SRV_ERR("post_decode() failed: %s\n", e.what());
+                    abort_all_slots("post_decode() failed: " + std::string(e.what()));
+                    group_failed = true;
+                    break;
+                }
             }
 
-            try {
-                scoped_timer t(t_post_decode, n_post_decode);
-                post_decode(n_tokens, off);
-            } catch (const std::exception & e) {
-                SRV_ERR("post_decode() failed: %s\n", e.what());
-                abort_all_slots("post_decode() failed: " + std::string(e.what()));
-                break; // stop any further processing
+            if (group_failed) {
+                break;
             }
         }
+        (void) any_decoded;
     }
 
     // realtime conversations (SERVER_TASK_TYPE_REALTIME) drive their own decode loop, see server_realtime_slot
@@ -3847,6 +3943,7 @@ private:
             if (!slot.is_processing() || !slot.rt) {
                 return;
             }
+            apply_ctx_lora(slot.lora);
             if (!slot.rt->update()) {
                 send_error(slot, slot.rt->error, slot.rt->error_type);
                 slot.release();
@@ -3862,6 +3959,7 @@ private:
                 return;
             }
 
+            apply_ctx_lora(slot.lora);
             llama_set_embeddings(ctx_tgt, true);
 
             if (slot.state == SLOT_STATE_PROCESSING_PROMPT) {
@@ -3931,7 +4029,7 @@ private:
         });
     }
 
-    void pre_decode() {
+    void prepare_ctx_shift() {
         // apply context-shift if needed
         // TODO: simplify and improve
         iterate(slots, [&](server_slot & slot) {
@@ -3999,8 +4097,10 @@ private:
                 slot.truncated = true;
             }
         });
+    }
 
-        // start populating the batch for this iteration
+    void pre_decode(const std::unordered_set<int> & allowed_slot_ids, bool allow_prompts) {
+        // start populating the batch for this micro-batch iteration
         batch.clear();
 
         // track if given slot can be batched with slots already in the batch
@@ -4011,6 +4111,9 @@ private:
 
         // determine which slots are generating and drafting
         iterate(slots, [&](server_slot & slot) {
+            if (allowed_slot_ids.count(slot.id) == 0) {
+                return;
+            }
             if (slot.state != SLOT_STATE_GENERATING || slot.task->type == SERVER_TASK_TYPE_TTS || slot.task->type == SERVER_TASK_TYPE_REALTIME) {
                 return;
             }
@@ -4149,12 +4252,16 @@ private:
         auto & alora_disabled_id = batch.alora_disabled_id;
 
         // next, batch any pending prompts without exceeding n_batch
-        if (params_base.cont_batching || batch.size() == 0) {
+        if (allow_prompts && (params_base.cont_batching || batch.size() == 0)) {
             bool add_ok = true; // false means the batch is full, skip remaining slots
 
             iterate(slots, [&](server_slot & slot) {
                 if (!add_ok || batch.size() >= n_batch) {
                     return; // batch is full, skip remaining slots
+                }
+
+                if (allowed_slot_ids.count(slot.id) == 0) {
+                    return;
                 }
 
                 if (!slot.is_processing() || slot.task->type == SERVER_TASK_TYPE_TTS || slot.task->type == SERVER_TASK_TYPE_REALTIME) {
@@ -4579,6 +4686,7 @@ private:
                         metrics_pre_decode();
 
                         // encode on the worker thread, so we can still handle metrics tasks
+                        apply_ctx_lora(slot.lora);
                         size_t n_tokens_out = 0;
                         int32_t res = 0;
                         queue_tasks.yield_to_queue([&]() {
@@ -4956,7 +5064,7 @@ private:
         return true;
     }
 
-    void post_decode(int32_t n_batch_tokens, int32_t off) {
+    void post_decode(int32_t n_batch_tokens, int32_t off, const std::unordered_set<int> * group_slot_ids = nullptr) {
         // for checking if a given batch index is inside the current sub-batch
         auto is_inside_view = [&](int32_t idx) {
             return idx >= off && idx < off + n_batch_tokens;
@@ -4978,9 +5086,10 @@ private:
         };
 
         iterate(slots, [&](server_slot & slot) {
-            // optionally send prompt processing progress
+            // optionally send prompt processing progress (only for slots in the current micro-batch)
             if (slot.state == SLOT_STATE_PROCESSING_PROMPT || slot.state == SLOT_STATE_DONE_PROMPT) {
-                if (slot.task->params.stream && slot.task->params.return_progress) {
+                if ((!group_slot_ids || group_slot_ids->count(slot.id) != 0) &&
+                    slot.task->params.stream && slot.task->params.return_progress) {
                     send_partial_response(slot, {}, true);
                 }
             }
@@ -6911,7 +7020,7 @@ void server_routes::init_routes() {
         {
             server_task task(SERVER_TASK_TYPE_SET_LORA);
             task.id = rd.get_new_id();
-            task.set_lora = parse_lora_request(body);
+            task.set_lora = resolve_lora_request(body, params.lora_adapters, 0.0f);
             rd.post_task(std::move(task));
         }
 

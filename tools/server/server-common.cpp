@@ -333,6 +333,124 @@ std::map<int, float> parse_lora_request(const json & data) {
     return lora;
 }
 
+static std::string lora_path_stem(const std::string & path) {
+    const size_t slash = path.find_last_of("/\\");
+    std::string base = slash == std::string::npos ? path : path.substr(slash + 1);
+    const size_t dot = base.find_last_of('.');
+    if (dot != std::string::npos && dot > 0) {
+        base = base.substr(0, dot);
+    }
+    return base;
+}
+
+std::map<int, float> resolve_lora_request(
+        const json & data,
+        const std::vector<common_adapter_lora_info> & adapters,
+        float default_scale) {
+    if (!data.is_array()) {
+        throw std::invalid_argument("LoRA specification must be an array of objects with 'id' or 'name' (and optional 'scale')");
+    }
+
+    std::map<int, float> lora;
+
+    for (const auto & entry : data) {
+        if (!entry.is_object()) {
+            throw std::invalid_argument("each LoRA entry must be a JSON object");
+        }
+
+        const bool has_id   = entry.contains("id")   && !entry.at("id").is_null();
+        const bool has_name = entry.contains("name") && !entry.at("name").is_null();
+        if (!has_id && !has_name) {
+            throw std::invalid_argument("each LoRA entry must specify 'id' or 'name'");
+        }
+
+        int resolved_id = -1;
+        if (has_id) {
+            if (!entry.at("id").is_number_integer()) {
+                throw std::invalid_argument("LoRA 'id' must be an integer");
+            }
+            const int64_t raw_id = entry.at("id").get<int64_t>();
+            if (raw_id < 0 || raw_id >= (int64_t) adapters.size()) {
+                throw std::invalid_argument(string_format("unknown LoRA adapter id: %" PRId64, raw_id));
+            }
+            resolved_id = (int) raw_id;
+        }
+
+        if (has_name) {
+            if (!entry.at("name").is_string()) {
+                throw std::invalid_argument("LoRA 'name' must be a string");
+            }
+            const std::string req_name = entry.at("name").get<std::string>();
+            if (req_name.empty()) {
+                throw std::invalid_argument("LoRA 'name' must be non-empty");
+            }
+
+            // match order: explicit name -> filename stem -> full path
+            auto find_matches = [&](auto pred) {
+                std::vector<int> matches;
+                for (size_t i = 0; i < adapters.size(); ++i) {
+                    if (pred(adapters[i])) {
+                        matches.push_back((int) i);
+                    }
+                }
+                return matches;
+            };
+
+            auto matches = find_matches([&](const common_adapter_lora_info & a) { return !a.name.empty() && a.name == req_name; });
+            if (matches.empty()) {
+                matches = find_matches([&](const common_adapter_lora_info & a) { return lora_path_stem(a.path) == req_name; });
+            }
+            if (matches.empty()) {
+                matches = find_matches([&](const common_adapter_lora_info & a) { return a.path == req_name; });
+            }
+
+            if (matches.empty()) {
+                throw std::invalid_argument("unknown LoRA adapter name: " + req_name);
+            }
+            if (matches.size() > 1) {
+                throw std::invalid_argument("ambiguous LoRA adapter name (assign unique --lora alias=path): " + req_name);
+            }
+            if (has_id && resolved_id != matches[0]) {
+                throw std::invalid_argument(string_format("LoRA 'id' (%d) does not match 'name' ('%s' -> id %d)", resolved_id, req_name.c_str(), matches[0]));
+            }
+            resolved_id = matches[0];
+        }
+
+        float scale = default_scale;
+        if (entry.contains("scale") && !entry.at("scale").is_null()) {
+            if (!entry.at("scale").is_number()) {
+                throw std::invalid_argument("LoRA 'scale' must be a finite number");
+            }
+            const double raw_scale = entry.at("scale").get<double>();
+            if (!std::isfinite(raw_scale)) {
+                throw std::invalid_argument("LoRA 'scale' must be a finite number");
+            }
+            scale = (float) raw_scale;
+        }
+
+        lora[resolved_id] = scale;
+    }
+
+    return lora;
+}
+
+lora_signature_t lora_signature_key(const std::vector<common_adapter_lora_info> & loras) {
+    lora_signature_t key;
+    key.reserve(loras.size());
+    for (const auto & la : loras) {
+        if (la.ptr != nullptr && la.scale != 0.0f) {
+            key.emplace_back(la.ptr, la.scale);
+        }
+    }
+    std::sort(key.begin(), key.end(), [](const auto & a, const auto & b) {
+        if (a.first != b.first) {
+            return a.first < b.first;
+        }
+        return a.second < b.second;
+    });
+    return key;
+}
+
 bool are_lora_equal(
         const std::vector<common_adapter_lora_info> & l1,
         const std::vector<common_adapter_lora_info> & l2) {

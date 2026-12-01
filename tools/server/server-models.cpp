@@ -2174,6 +2174,29 @@ void server_models_routes::init_routes() {
         std::string name = json_value(body, "model", std::string());
         bool autoload = is_autoload(params, req);
         auto error_res = std::make_unique<server_http_res>();
+
+        // optional `alias:adapter` syntax in router mode:
+        // only fall back to splitting on the last ':' if the exact model/alias name does not exist
+        // (preserving HF `org/repo:quant` and `preset:tag` names).
+        server_http_req fwd_req = req;
+        if (!name.empty() && !models.get_meta(name).has_value()) {
+            const size_t colon = name.rfind(':');
+            if (colon != std::string::npos && colon > 0 && colon + 1 < name.size()) {
+                const std::string base_name    = name.substr(0, colon);
+                const std::string adapter_name = name.substr(colon + 1);
+                if (models.get_meta(base_name).has_value()) {
+                    name = base_name;
+                    body["model"] = base_name;
+                    if (!body.contains("lora") && !body.contains("lora_adapters")) {
+                        body["lora"] = json::array({ json{{"name", adapter_name}, {"scale", 1.0}} });
+                    }
+                    fwd_req.body = body.dump();
+                    fwd_req.headers.erase("Content-Length");
+                    fwd_req.headers.erase("content-length");
+                }
+            }
+        }
+
         if (!router_validate_model(name, models, autoload, error_res)) {
             return error_res;
         }
@@ -2196,7 +2219,7 @@ void server_models_routes::init_routes() {
         // a session request that waited for a load detaches from the client socket: the
         // client may have dropped during the wait (page reload) and the session buffer must
         // still receive the generation for a later resume
-        return models.proxy_request(req, method, name, true, waited && ticket != 0); // update last usage for POST request only
+        return models.proxy_request(fwd_req, method, name, true, waited && ticket != 0); // update last usage for POST request only
     };
 
     this->post_router_models_load = [this](const server_http_req & req) {

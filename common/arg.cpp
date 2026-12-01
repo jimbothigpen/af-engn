@@ -2959,27 +2959,61 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.no_op_offload = !value;
         }
     ));
+    struct lora_arg_helper {
+        static void add(common_params & params, const std::string & spec, float scale) {
+            std::string name;
+            std::string path = spec;
+            bool is_explicit = false;
+            const size_t eq = spec.find('=');
+            if (eq != std::string::npos && eq > 0 && eq + 1 < spec.size()) {
+                const std::string lhs = spec.substr(0, eq);
+                std::error_code ec;
+                if (lhs.find('/') == std::string::npos && lhs.find('\\') == std::string::npos && !std::filesystem::exists(spec, ec)) {
+                    name = lhs;
+                    path = spec.substr(eq + 1);
+                    is_explicit = true;
+                }
+            }
+            if (name.empty()) {
+                const size_t slash = path.find_last_of("/\\");
+                std::string base = slash == std::string::npos ? path : path.substr(slash + 1);
+                const size_t dot = base.find_last_of('.');
+                if (dot != std::string::npos && dot > 0) {
+                    base = base.substr(0, dot);
+                }
+                name = std::move(base);
+            }
+            if (is_explicit) {
+                for (const auto & existing : params.lora_adapters) {
+                    if (existing.name == name) {
+                        throw std::invalid_argument("duplicate LoRA adapter alias: " + name);
+                    }
+                }
+            }
+            params.lora_adapters.push_back({ path, scale, "", "", nullptr, name });
+        }
+    };
     add_opt(common_arg(
-        {"--lora"}, "FNAME",
-        "path to LoRA adapter (use comma-separated values to load multiple adapters)",
+        {"--lora"}, "[ALIAS=]FNAME",
+        "path to LoRA adapter with optional alias (use comma-separated values to load multiple adapters)",
         [](common_params & params, const std::string & value) {
             for (const auto & item : parse_csv_row(value)) {
-                params.lora_adapters.push_back({ item, 1.0, "", "", nullptr });
+                lora_arg_helper::add(params, item, 1.0f);
             }
         }
         // we define this arg on both COMMON and EXPORT_LORA, so when showing help message of export-lora, it will be categorized as "example-specific" arg
     ).set_examples({LLAMA_EXAMPLE_COMMON, LLAMA_EXAMPLE_EXPORT_LORA}));
     add_opt(common_arg(
-        {"--lora-scaled"}, "FNAME:SCALE,...",
-        "path to LoRA adapter with user defined scaling (format: FNAME:SCALE,...)\n"
+        {"--lora-scaled"}, "[ALIAS=]FNAME:SCALE,...",
+        "path to LoRA adapter with user defined scaling (format: [ALIAS=]FNAME:SCALE,...)\n"
         "note: use comma-separated values",
         [](common_params & params, const std::string & value) {
             for (const auto & item : parse_csv_row(value)) {
                 auto parts = string_split<std::string>(item, ':');
                 if (parts.size() != 2) {
-                    throw std::invalid_argument("lora-scaled format: FNAME:SCALE");
+                    throw std::invalid_argument("lora-scaled format: [ALIAS=]FNAME:SCALE");
                 }
-                params.lora_adapters.push_back({ parts[0], std::stof(parts[1]), "", "", nullptr });
+                lora_arg_helper::add(params, parts[0], std::stof(parts[1]));
             }
         }
         // we define this arg on both COMMON and EXPORT_LORA, so when showing help message of export-lora, it will be categorized as "example-specific" arg

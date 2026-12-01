@@ -344,9 +344,25 @@ static void test(void) {
     assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), params, LLAMA_EXAMPLE_COMMON));
     assert(params.lora_adapters.size() == 4);
     assert(params.lora_adapters[0].path == "file1.gguf");
+    assert(params.lora_adapters[0].name == "file1");
     assert(params.lora_adapters[1].path == "file2,2.gguf");
     assert(params.lora_adapters[2].path == "file3\"3\".gguf");
     assert(params.lora_adapters[3].path == "file4\".gguf");
+
+    // named LoRA aliases and duplicate rejection
+    {
+        common_params p_lora;
+        argv = {"binary_name", "-m", "model.gguf", "--lora", "dns=/tmp/a.gguf,patroni=/tmp/b.gguf", "--lora-scaled", "vyos=/tmp/c.gguf:0.5"};
+        assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), p_lora, LLAMA_EXAMPLE_COMMON));
+        assert(p_lora.lora_adapters.size() == 3);
+        assert(p_lora.lora_adapters[0].name == "dns" && p_lora.lora_adapters[0].path == "/tmp/a.gguf" && p_lora.lora_adapters[0].scale == 1.0f);
+        assert(p_lora.lora_adapters[1].name == "patroni" && p_lora.lora_adapters[1].path == "/tmp/b.gguf");
+        assert(p_lora.lora_adapters[2].name == "vyos" && p_lora.lora_adapters[2].path == "/tmp/c.gguf" && p_lora.lora_adapters[2].scale == 0.5f);
+
+        common_params p_dup;
+        argv = {"binary_name", "-m", "model.gguf", "--lora", "dns=/tmp/a.gguf,dns=/tmp/b.gguf"};
+        assert(false == common_params_parse(argv.size(), list_str_to_char(argv).data(), p_dup, LLAMA_EXAMPLE_COMMON));
+    }
 
     {
         std::string ts_exact;

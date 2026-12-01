@@ -1392,6 +1392,15 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
 
         char buf[1024];
         la.ptr = lora.get();
+        if (la.name.empty()) {
+            const size_t slash = la.path.find_last_of("/\\");
+            std::string base = slash == std::string::npos ? la.path : la.path.substr(slash + 1);
+            const size_t dot = base.find_last_of('.');
+            if (dot != std::string::npos && dot > 0) {
+                base = base.substr(0, dot);
+            }
+            la.name = std::move(base);
+        }
         llama_adapter_meta_val_str(la.ptr, "adapter.lora.task_name", buf, sizeof(buf));
         la.task_name = buf;
         llama_adapter_meta_val_str(la.ptr, "adapter.lora.prompt_prefix", buf, sizeof(buf));

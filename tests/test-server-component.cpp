@@ -449,6 +449,38 @@ static void test_lora_helpers(testing & t) {
         t.assert_true("to no lora", lora_should_clear_cache({make(p0, 0.0f)}, {}));
     });
 
+    t.test("resolve_lora_request_and_signature", [&](testing & t) {
+        auto a0 = make(p0, 0.0f); a0.name = "dns";     a0.path = "/tmp/dns_v1.gguf";
+        auto a1 = make(p1, 0.0f); a1.name = "patroni"; a1.path = "/tmp/patroni_v2.gguf";
+        std::vector<common_adapter_lora_info> adapters = { a0, a1 };
+
+        // resolve by explicit alias, stem, id, and empty []
+        auto r1 = resolve_lora_request(json::array({ json{{"name", "dns"}, {"scale", 0.75}} }), adapters, 1.0f);
+        t.assert_equal("alias id 0", 0.75f, r1.at(0));
+
+        auto r2 = resolve_lora_request(json::array({ json{{"name", "patroni_v2"}} }), adapters, 1.0f);
+        t.assert_equal("stem id 1 default scale", 1.0f, r2.at(1));
+
+        auto r_empty = resolve_lora_request(json::array(), adapters, 1.0f);
+        t.assert_equal("explicit empty", (size_t) 0, r_empty.size());
+
+        // unknown name and out-of-range id must throw
+        bool threw_name = false;
+        try { resolve_lora_request(json::array({ json{{"name", "missing"}} }), adapters, 1.0f); } catch (const std::invalid_argument &) { threw_name = true; }
+        t.assert_true("unknown name throws", threw_name);
+
+        bool threw_id = false;
+        try { resolve_lora_request(json::array({ json{{"id", 5}, {"scale", 1.0}} }), adapters, 1.0f); } catch (const std::invalid_argument &) { threw_id = true; }
+        t.assert_true("out of range id throws", threw_id);
+
+        // canonical signature ignores zeros and ordering
+        auto s1 = lora_signature_key({ make(p0, 1.0f), make(p1, 0.0f) });
+        auto s2 = lora_signature_key({ make(p1, 0.0f), make(p0, 1.0f) });
+        auto s3 = lora_signature_key({ make(p0, 0.0f), make(p1, 0.0f) });
+        t.assert_true("order/zero invariant", s1 == s2);
+        t.assert_true("all-zero matches empty", s3 == lora_signature_key({}));
+    });
+
     t.test("lora_get_enabled_ids", [&](testing & t) {
         auto ids = lora_get_enabled_ids({make(p0, 0.0f), make(p1, 0.5f), make(p0, -1.0f), make(p1, 2.0f)});
         t.assert_true("ids", ids == std::vector<size_t>({1, 3}));

@@ -1799,6 +1799,7 @@ json server_task_result_get_lora::to_json() {
         auto & lora = loras[i];
         json entry = {
             {"id",            i},
+            {"name",          lora.info.name},
             {"path",          lora.info.path},
             {"scale",         lora.info.scale},
             {"task_name",     lora.info.task_name},

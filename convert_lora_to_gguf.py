@@ -422,6 +422,14 @@ if __name__ == '__main__':
             def set_vocab(self):
                 pass
 
+            def index_tensors(self, *args, **kwargs):
+                # LoRA conversion reads only adapter weights, never base model shards
+                return {}
+
+            def dequant_model(self):
+                # Never dequantize base model tensors during LoRA conversion
+                pass
+
             def set_type(self):
                 self.gguf_writer.add_type(gguf.GGUFType.ADAPTER)
                 self.gguf_writer.add_string(gguf.Keys.Adapter.TYPE, "lora")

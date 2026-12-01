@@ -150,6 +150,18 @@ bool lora_should_clear_cache(
 
 std::map<int, float> parse_lora_request(const json & data);
 
+// strict per-request / POST /lora-adapters parser supporting both numeric "id" and string "name"
+// throws std::invalid_argument on unknown/ambiguous adapter or non-finite scale
+std::map<int, float> resolve_lora_request(
+        const json & data,
+        const std::vector<common_adapter_lora_info> & adapters,
+        float default_scale = 1.0f);
+
+// canonical active-LoRA signature (sorted non-zero (ptr, scale) pairs) for grouping & context tracking
+using lora_signature_t = std::vector<std::pair<const llama_adapter_lora *, float>>;
+
+lora_signature_t lora_signature_key(const std::vector<common_adapter_lora_info> & loras);
+
 bool are_lora_equal(
         const std::vector<common_adapter_lora_info> & l1,
         const std::vector<common_adapter_lora_info> & l2);
