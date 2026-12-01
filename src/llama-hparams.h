@@ -290,6 +290,9 @@ struct llama_hparams {
     // for Classifiers
     uint32_t n_cls_out = 1;
 
+    // for PII tracer models, the number of BIOES labels of the token head; 0 = no PII heads
+    uint32_t n_pii_labels = 0;
+
     // input embedding dimension (0 = use n_embd)
     uint32_t n_embd_inp_impl = 0;
 

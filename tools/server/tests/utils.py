@@ -146,6 +146,8 @@ class ServerProcess:
     tts_voice: str | None = None
     tts_speaker_file: str | None = None
     tts_speaker_text: str | None = None
+    pii_heads: str | None = None
+    pii_config: str | None = None
 
     # session variables
     process: subprocess.Popen | None = None
@@ -342,6 +344,10 @@ class ServerProcess:
             server_args.extend(["--tts-speaker-file", self.tts_speaker_file])
         if self.tts_speaker_text:
             server_args.extend(["--tts-speaker-text", self.tts_speaker_text])
+        if self.pii_heads:
+            server_args.extend(["--pii-heads", self.pii_heads])
+        if self.pii_config:
+            server_args.extend(["--pii-config", self.pii_config])
         if self.backend_sampling:
             server_args.append("--backend_sampling")
         if self.gcp_compat:
@@ -606,7 +612,8 @@ class ServerPreset:
         servers: List[ServerProcess] = [
             method()
             for name, method in ServerPreset.__dict__.items()
-            if callable(method) and name not in ("load_all", "tinydecision")
+            # piitracer needs local files, it is not cached by load_all
+            if callable(method) and name not in ("load_all", "tinydecision", "piitracer")
         ]
         servers += [ServerPreset.tinydecision(decision_type) for decision_type in TINY_DECISION_MODELS]
         for server in servers:
@@ -717,6 +724,24 @@ class ServerPreset:
         server.n_ctx = 1024
         server.n_batch = 512
         server.n_ubatch = 512
+        server.n_slots = 2
+        server.seed = 42
+        return server
+
+    @staticmethod
+    def piitracer() -> ServerProcess:
+        server = ServerProcess()
+        server.offline = True
+        # the PII tracer is not on the HF registry, the local files are required
+        server.model_hf_repo = None
+        server.model_hf_file = None
+        server.model_file = os.environ.get("PII_TRACER_LOCAL_MODEL")
+        server.pii_heads = os.environ.get("PII_TRACER_LOCAL_HEADS")
+        server.pii_config = os.environ.get("PII_TRACER_LOCAL_CONFIG")
+        server.n_ctx = 4096
+        # non-causal model: the whole prompt must fit in one ubatch
+        server.n_batch = 4096
+        server.n_ubatch = 4096
         server.n_slots = 2
         server.seed = 42
         return server

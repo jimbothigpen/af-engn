@@ -421,6 +421,9 @@ static bool tensor_allows_quantization(const llama_model_quantize_params * param
         quantize &= name.compare(0, 9, "decision.") != 0;
     }
 
+    // the PII tracer heads are projected on the CPU in F32, quantization would change the spans
+    quantize &= name.rfind("pii.", 0) != 0;
+
     // do not quantize RWKV's small yet 2D weights
     quantize &= name.find("time_mix_first.weight") == std::string::npos;
     quantize &= name.find("time_mix_w0.weight") == std::string::npos;

@@ -5,6 +5,7 @@
 #include "server-chat.h"
 #include "server-common.h"
 #include "server-decision.h"
+#include "server-pii.h"
 #include "server-http.h"
 #include "server-task.h"
 #include "server-queue.h"
@@ -518,6 +519,10 @@ struct server_slot {
         GGML_ASSERT(task);
         // a decision over a non-causal context reads the whole prompt in one batch
         if (task->type == SERVER_TASK_TYPE_DECISION && !llama_get_causal_attn(ctx_tgt)) {
+            return false;
+        }
+        // the PII tracer labels every token, so it reads the whole prompt in one batch
+        if (task->type == SERVER_TASK_TYPE_PII && !llama_get_causal_attn(ctx_tgt)) {
             return false;
         }
         // MTP supports splitting - uses task->need_embd() not need_embd()
@@ -1066,7 +1071,14 @@ public:
         return mtmd_cap.chat;
     }
 
+    // the largest single ubatch the target context decodes
+    int32_t n_ubatch() const {
+        return llama_n_ubatch(ctx_tgt);
+    }
+
     server_decision_context decision;
+
+    server_pii_context pii;
 
     server_queue    queue_tasks;
     server_response queue_results;
@@ -1356,6 +1368,17 @@ private:
         } catch (const std::exception & e) {
             SRV_ERR("failed to init decision model: %s\n", e.what());
             return false;
+        }
+
+        try {
+            pii.init(model_tgt, params_base.pii_heads, params_base.pii_config);
+        } catch (const std::exception & e) {
+            SRV_ERR("failed to init PII tracer: %s\n", e.what());
+            return false;
+        }
+
+        if (pii.enabled()) {
+            SRV_INF("%s\n", "PII tracer heads loaded, POST /v1/pii/mask is available");
         }
 
         n_ctx = llama_n_ctx(ctx_tgt);
@@ -2542,6 +2565,43 @@ private:
         queue_results.send(std::move(res));
     }
 
+    void send_pii(const server_slot & slot, const common_batch & batch) {
+        auto res = std::make_unique<server_task_result_pii>();
+
+        res->id    = slot.task->id;
+        res->index = slot.task->index;
+
+        const int n_embd_out = llama_model_n_embd_out(model_tgt);
+
+        // the tracer labels every token, so collect this slot's rows in prompt order
+        std::vector<float>   embd;
+        std::vector<llama_token> tokens;
+
+        for (int i = 0; i < batch.size(); ++i) {
+            if (!batch.tokens[i].output || batch.tokens[i].seq_id != slot.id) {
+                continue;
+            }
+            const float * cur = llama_get_embeddings_ith(slot.ctx_tgt, i);
+            if (cur == nullptr) {
+                SLT_ERR(slot, "failed to get embeddings, token = %d, seq_id = %d\n", batch.tokens[i].id, batch.tokens[i].seq_id);
+                send_error(slot, "failed to get embeddings for the PII tracer", ERROR_TYPE_SERVER);
+                return;
+            }
+            embd.insert(embd.end(), cur, cur + n_embd_out);
+            tokens.push_back(batch.tokens[i].id);
+        }
+
+        std::string err;
+        if (!pii.process(slot.task->pii.text, tokens, embd, slot.task->pii, res->pii, err)) {
+            send_error(slot, err, ERROR_TYPE_SERVER);
+            return;
+        }
+
+        SLT_DBG(slot, "sending PII result, n_spans = %zu\n", res->pii.spans.size());
+
+        queue_results.send(std::move(res));
+    }
+
     void send_decision(const server_slot & slot, const common_batch & batch, int32_t i_batch) {
         auto res = std::make_unique<server_task_result_decision>();
         res->id       = slot.task->id;
@@ -3044,6 +3104,7 @@ private:
             case SERVER_TASK_TYPE_RERANK:
             case SERVER_TASK_TYPE_TTS:
             case SERVER_TASK_TYPE_DECISION:
+            case SERVER_TASK_TYPE_PII:
                 {
                     if (task.need_sampling() && !decision.can_generate()) {
                         send_error(task, "This model is a decision model without text generation, use /v1/systemone", ERROR_TYPE_NOT_SUPPORTED);
@@ -4945,6 +5006,13 @@ private:
                     return;
                 }
 
+                if (slot.task->type == SERVER_TASK_TYPE_PII) {
+                    send_pii(slot, batch.view);
+                    slot.release();
+                    slot.i_batch = -1;
+                    return;
+                }
+
                 if (slot.task->type == SERVER_TASK_TYPE_DECISION) {
                     send_decision(slot, batch.view, slot.i_batch - off);
                     slot.release();
@@ -6672,6 +6740,10 @@ void server_routes::init_routes() {
         return handle_tts_impl(req, std::move(body));
     };
 
+    this->post_pii = [this](const server_http_req & req) {
+        return handle_pii_impl(req);
+    };
+
     this->post_systemone = [this](const server_http_req & req) {
         auto res = create_response();
         const auto & decision = ctx_server.decision;
@@ -7174,6 +7246,165 @@ std::unique_ptr<server_res_generator> server_routes::handle_embeddings_impl(cons
     json root = res_type == TASK_RESPONSE_TYPE_OAI_EMBD
         ? format_embeddings_response_oaicompat(body, meta->model_name, responses, use_base64)
         : json(responses);
+    res->ok(root);
+    return res;
+}
+
+std::unique_ptr<server_res_generator> server_routes::handle_pii_impl(const server_http_req & req) {
+    auto res = create_response();
+
+    const auto & pii = ctx_server.pii;
+    if (!pii.enabled()) {
+        res->error(format_error_response(
+            "This server does not have PII tracer heads. Start it with --pii-heads and --pii-config, "
+            "or use a model with PII heads embedded in its GGUF",
+            ERROR_TYPE_NOT_SUPPORTED));
+        return res;
+    }
+
+    const json body = json::parse(req.body);
+
+    // "text" first, "texts" (batch) second, mirroring the rerank endpoint
+    std::vector<std::string> texts;
+    if (body.contains("text")) {
+        if (!body.at("text").is_string()) {
+            res->error(format_error_response("\"text\" must be a string", ERROR_TYPE_INVALID_REQUEST));
+            return res;
+        }
+        texts.push_back(body.at("text").get<std::string>());
+    }
+    if (body.contains("texts")) {
+        if (!body.at("texts").is_array()) {
+            res->error(format_error_response("\"texts\" must be an array of strings", ERROR_TYPE_INVALID_REQUEST));
+            return res;
+        }
+        for (const auto & t : body.at("texts")) {
+            if (!t.is_string()) {
+                res->error(format_error_response("\"texts\" must be an array of strings", ERROR_TYPE_INVALID_REQUEST));
+                return res;
+            }
+            texts.push_back(t.get<std::string>());
+        }
+    }
+    if (texts.empty()) {
+        res->error(format_error_response("\"text\" or \"texts\" must be provided", ERROR_TYPE_INVALID_REQUEST));
+        return res;
+    }
+
+    bool return_masked = json_value(body, "return_masked", true);
+    server_pii_params base_params;
+    base_params.return_masked = return_masked;
+    if (body.contains("viterbi_b_bias")) {
+        if (!body.at("viterbi_b_bias").is_number()) {
+            res->error(format_error_response("\"viterbi_b_bias\" must be a number", ERROR_TYPE_INVALID_REQUEST));
+            return res;
+        }
+        base_params.viterbi_b_bias = (float) body.at("viterbi_b_bias").get<double>();
+    }
+    if (body.contains("viterbi_e_bias")) {
+        if (!body.at("viterbi_e_bias").is_number()) {
+            res->error(format_error_response("\"viterbi_e_bias\" must be a number", ERROR_TYPE_INVALID_REQUEST));
+            return res;
+        }
+        base_params.viterbi_e_bias = (float) body.at("viterbi_e_bias").get<double>();
+    }
+
+    // the heads read one hidden state per token in a single ubatch
+    // the tracer's tokenizer adds no BOS/EOS, the per-token heads were trained without them
+    const int32_t n_ubatch = ctx_server.n_ubatch();
+    const bool add_special = false;
+
+    auto & rd = res->rd;
+
+    int task_priority = 5;
+    if (body.contains("priority") && body["priority"].is_number_integer()) {
+        task_priority = std::clamp(body["priority"].get<int>(), 0, 9);
+    } else {
+        std::string prio_hdr = req.get_header("X-AF-Priority");
+        if (!prio_hdr.empty()) {
+            try {
+                task_priority = std::clamp(std::stoi(prio_hdr), 0, 9);
+            } catch (...) {}
+        }
+    }
+
+    {
+        std::vector<server_task> tasks;
+        tasks.reserve(texts.size());
+        for (const auto & text : texts) {
+            if (text.empty()) {
+                res->error(format_error_response("input text cannot be empty", ERROR_TYPE_INVALID_REQUEST));
+                return res;
+            }
+            llama_tokens tokens = common_tokenize(ctx_server.vocab, text, add_special, true);
+            if (tokens.empty()) {
+                res->error(format_error_response("input text has no tokens", ERROR_TYPE_INVALID_REQUEST));
+                return res;
+            }
+            if ((int32_t) tokens.size() > n_ubatch) {
+                res->error(format_error_response(
+                    string_format("input is %d tokens, the PII tracer reads at most %d tokens "
+                                  "(increase --ubatch-size)", (int) tokens.size(), (int) n_ubatch),
+                    ERROR_TYPE_INVALID_REQUEST));
+                return res;
+            }
+            server_task task = server_task(SERVER_TASK_TYPE_PII);
+            task.id       = rd.get_new_id();
+            task.priority = task_priority;
+            task.tokens   = server_tokens(tokens, false);
+            task.params.embd_normalize = -1;
+            task.pii = base_params;
+            task.pii.text = text;
+            tasks.push_back(std::move(task));
+        }
+        rd.post_tasks(std::move(tasks));
+    }
+
+    auto all_results = rd.wait_for_all(req.should_stop);
+
+    if (all_results.is_terminated) {
+        return res; // connection is closed
+    } else if (all_results.error) {
+        res->error(all_results.error->to_json());
+        return res;
+    }
+
+    json responses = json::array();
+    for (auto & r : all_results.results) {
+        auto * result = dynamic_cast<server_task_result_pii *>(r.get());
+        GGML_ASSERT(result != nullptr);
+        responses.push_back(result->to_json());
+    }
+
+    const std::string model_name = json_value(body, "model", meta->model_name);
+
+    json root = json::object();
+    root["model"] = model_name;
+    if (responses.size() == 1) {
+        const json & r = responses[0];
+        root["sensitivity"] = r.at("sensitivity");
+        root["spans"]       = r.at("spans");
+        if (r.contains("masked")) {
+            root["masked_text"] = r.at("masked");
+        }
+        root["usage"] = json {{"prompt_tokens", r.at("n_tokens")}};
+    } else {
+        json items = json::array();
+        int32_t n_tokens = 0;
+        for (const json & r : responses) {
+            json item = json::object();
+            item["sensitivity"] = r.at("sensitivity");
+            item["spans"]       = r.at("spans");
+            if (r.contains("masked")) {
+                item["masked_text"] = r.at("masked");
+            }
+            items.push_back(std::move(item));
+            n_tokens += r.at("n_tokens").get<int32_t>();
+        }
+        root["results"] = std::move(items);
+        root["usage"]   = json {{"prompt_tokens", n_tokens}};
+    }
+
     res->ok(root);
     return res;
 }

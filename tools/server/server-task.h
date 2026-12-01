@@ -3,6 +3,8 @@
 #include "common.h"
 #include "llama.h"
 
+#include "server-pii.h"
+
 #include <string>
 #include <unordered_set>
 #include <list>
@@ -18,6 +20,7 @@ enum server_task_type {
     SERVER_TASK_TYPE_EMBEDDING,
     SERVER_TASK_TYPE_RERANK,
     SERVER_TASK_TYPE_DECISION,
+    SERVER_TASK_TYPE_PII,
     SERVER_TASK_TYPE_INFILL,
     SERVER_TASK_TYPE_TRANSCRIBE_RT,
     SERVER_TASK_TYPE_REALTIME, // a conversation over /v1/realtime, see server-realtime.cpp
@@ -251,6 +254,9 @@ struct server_task {
     };
     decision decision;
 
+    // used by SERVER_TASK_TYPE_PII
+    server_pii_params pii;
+
     // used by SERVER_TASK_TYPE_SET_LORA
     std::map<int, float> set_lora; // mapping adapter ID -> scale
 
@@ -269,6 +275,7 @@ struct server_task {
         switch (type) {
             case SERVER_TASK_TYPE_EMBEDDING:
             case SERVER_TASK_TYPE_RERANK:
+            case SERVER_TASK_TYPE_PII:
                 return true;
             case SERVER_TASK_TYPE_DECISION:
                 return !decision.markers.empty() || !decision.order.empty() || decision.pooled;
@@ -354,7 +361,7 @@ struct server_task {
 
     // embedding and rerank tasks always process their whole prompt, their state is never reused
     bool is_stateless() const {
-        return type == SERVER_TASK_TYPE_EMBEDDING || type == SERVER_TASK_TYPE_RERANK;
+        return type == SERVER_TASK_TYPE_EMBEDDING || type == SERVER_TASK_TYPE_RERANK || type == SERVER_TASK_TYPE_PII;
     }
 };
 
@@ -605,6 +612,12 @@ struct server_task_result_decision : server_task_result {
     std::vector<float> scores; // one raw model output per option
 
     int32_t n_tokens;
+
+    virtual json to_json() override;
+};
+
+struct server_task_result_pii : server_task_result {
+    server_pii_result pii;
 
     virtual json to_json() override;
 };

@@ -795,6 +795,10 @@ struct common_params {
     void *                  load_progress_callback_user_data = NULL;
     bool no_alloc = false; // Don't allocate model buffers
 
+    // PII tracer params
+    std::string pii_heads  = ""; // heads.safetensors sidecar, empty = the heads embedded in the GGUF
+    std::string pii_config = ""; // pii_head_config.json, empty = the metadata of the GGUF
+
     // TTS params
     std::string tts_lang = "";
     std::string tts_voice = "";

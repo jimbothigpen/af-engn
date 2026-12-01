@@ -8,6 +8,7 @@ import logging
 import os
 import sys
 from pathlib import Path
+from typing import Any, Iterable
 
 import torch
 
@@ -25,6 +26,97 @@ from conversion import (
     _mistral_common_installed,
     _mistral_import_error_msg,
 )
+from conversion.qwen import Qwen3Model
+
+
+# These are part of the PiiMaskingModel checkpoint contract, rather than a
+# generic Qwen3 head.  Keep this implementation here until runtime support for
+# the custom tensors and metadata is added to the shared model loader.
+_PII_LABELS = [
+    "O",
+    "B-private_person", "I-private_person", "E-private_person", "S-private_person",
+    "B-private_email", "I-private_email", "E-private_email", "S-private_email",
+    "B-private_phone", "I-private_phone", "E-private_phone", "S-private_phone",
+    "B-private_address", "I-private_address", "E-private_address", "S-private_address",
+    "B-private_url", "I-private_url", "E-private_url", "S-private_url",
+    "B-private_date", "I-private_date", "E-private_date", "S-private_date",
+    "B-account_number", "I-account_number", "E-account_number", "S-account_number",
+    "B-secret", "I-secret", "E-secret", "S-secret",
+    "B-other_pii", "I-other_pii", "E-other_pii", "S-other_pii",
+]
+_PII_HEADS = frozenset((
+    "token_cls_head.weight", "token_cls_head.bias",
+    "sensitivity_head.weight", "sensitivity_head.bias",
+))
+_PII_VITERBI = frozenset(("viterbi.b_bias", "viterbi.e_bias"))
+
+
+def _is_pii_masking_checkpoint(dir_model: Path) -> bool:
+    config_path = dir_model / "config.json"
+    if not config_path.is_file():
+        return False
+    import json
+    with open(config_path, encoding="utf-8") as f:
+        config = json.load(f)
+    return config.get("model_type") == "pii_masking" and config.get("architectures") == ["PiiMaskingModel"]
+
+
+@ModelBase.register_hparams_loader(_is_pii_masking_checkpoint)
+def _load_pii_masking_hparams(dir_model: Path) -> dict[str, Any]:
+    import json
+    with open(dir_model / "config.json", encoding="utf-8") as f:
+        config = json.load(f)
+    backbone = config.get("backbone")
+    if not isinstance(backbone, dict):
+        raise ValueError("PiiMaskingModel config is missing a backbone config")
+    # TextModel reads Qwen hparams at the root.  Do not retain the wrapper's
+    # model_type/architecture: its tensors are a prefix-wrapped Qwen3 model.
+    hparams = dict(backbone)
+    hparams["architectures"] = ["PiiMaskingModel"]
+    hparams["pii"] = {
+        "labels": _PII_LABELS,
+        "viterbi_b_bias": float(config["viterbi_b_bias"]),
+        "viterbi_e_bias": float(config["viterbi_e_bias"]),
+    }
+    return hparams
+
+
+@ModelBase.register("PiiMaskingModel")
+class PiiMaskingModel(Qwen3Model):
+    """PiiMaskingModel's non-causal Qwen3 backbone and FP32 PII heads."""
+
+    model_arch = gguf.MODEL_ARCH.QWEN3
+
+    def filter_tensors(self, item):
+        name, gen = item
+        if name.startswith("backbone."):
+            # Qwen3Model expects base-model names, which it maps as Qwen2Model.
+            return name.removeprefix("backbone."), gen
+        if name in _PII_HEADS:
+            return item
+        # Viterbi biases are GGUF metadata and its transition mask is
+        # reconstructed by the consumer from the canonical labels.
+        if name in _PII_VITERBI or name == "viterbi.transition_mask":
+            return None
+        return super().filter_tensors(item)
+
+    def set_gguf_parameters(self):
+        super().set_gguf_parameters()  # the backbone's is_causal=False already sets non-causal attention
+        pii = self.hparams["pii"]
+        self.gguf_writer.add_array("pii.labels", pii["labels"])
+        self.gguf_writer.add_float32("pii.viterbi_b_bias", pii["viterbi_b_bias"])
+        self.gguf_writer.add_float32("pii.viterbi_e_bias", pii["viterbi_e_bias"])
+
+    def modify_tensors(self, data_torch, name: str, bid: int | None) -> Iterable[tuple[str, torch.Tensor]]:
+        if name in _PII_HEADS:
+            yield f"pii.{name}", data_torch
+            return
+        yield from super().modify_tensors(data_torch, name, bid)
+
+    def tensor_force_quant(self, name: str, new_name: str, bid: int | None, n_dims: int):
+        if new_name in {f"pii.{name}" for name in _PII_HEADS}:
+            return gguf.GGMLQuantizationType.F32
+        return super().tensor_force_quant(name, new_name, bid, n_dims)
 
 
 def split_str_to_n_bytes(split_str: str) -> int:
@@ -259,11 +351,14 @@ def main() -> None:
         if not is_mistral_format:
             model_architecture = get_model_architecture(hparams, model_type)
             logger.info(f"Model architecture: {model_architecture}")
-            try:
-                model_class = get_model_class(model_architecture, mmproj=(model_type == ModelType.MMPROJ))
-            except NotImplementedError:
-                logger.error(f"Model {model_architecture} is not supported")
-                sys.exit(1)
+            if model_architecture == "PiiMaskingModel":
+                model_class = PiiMaskingModel
+            else:
+                try:
+                    model_class = get_model_class(model_architecture, mmproj=(model_type == ModelType.MMPROJ))
+                except NotImplementedError:
+                    logger.error(f"Model {model_architecture} is not supported")
+                    sys.exit(1)
         elif args.mmproj:
             assert hparams.get("vision_encoder") is not None, "This model does not support multimodal"
             from conversion.pixtral import PixtralModel

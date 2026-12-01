@@ -834,6 +834,9 @@ struct llama_model {
     std::vector<std::string> classifier_labels;
     std::vector<std::string> decision_labels;
 
+    // for PII tracer models, the BIOES label list of the token head; empty when the model has no PII heads
+    std::vector<std::string> pii_labels;
+
     // deepseek41 Engram: token id -> id of its normalized form, hashed into the n-grams
     std::vector<int32_t> engram_token_map;
     // hy_v4_flash Engram: n_modules*ngram_size hash multipliers, more than hparams.ple_layer_multipliers holds
@@ -900,6 +903,12 @@ struct llama_model {
     struct ggml_tensor * cls_out_b = nullptr;
     struct ggml_tensor * cls_norm  = nullptr;
     struct ggml_tensor * cls_norm_b = nullptr;
+
+    // PII tracer heads (PiiMaskingModel checkpoints)
+    struct ggml_tensor * pii_token_cls_head     = nullptr;
+    struct ggml_tensor * pii_token_cls_head_b   = nullptr;
+    struct ggml_tensor * pii_sensitivity_head   = nullptr;
+    struct ggml_tensor * pii_sensitivity_head_b = nullptr;
 
     struct ggml_tensor * conv1d   = nullptr;
     struct ggml_tensor * conv1d_b = nullptr;

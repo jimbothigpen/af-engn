@@ -1814,6 +1814,65 @@ Each object gives one embedding. This input shape is not part of the OpenAI Embe
   }'
   ```
 
+### POST `/v1/pii/mask`: PII tracing and masking
+
+Native server-side inference for `perplexity-ai/PII-Tracer` (`PiiMaskingModel`)
+checkpoints. The token-classification and sensitivity heads, plus the
+constrained BIOES Viterbi decoder, run inside the server over the per-token
+hidden states of the backbone, so the `n_tokens x n_embd` float matrix never
+crosses the wire.
+
+The model must be a PII-Tracer checkpoint converted with
+`convert_hf_to_gguf.py`, which embeds the heads and the label set in the GGUF.
+Pass `--pii-heads` to read the heads from an external `heads.safetensors`
+instead, and `--pii-config` to load the labels and Viterbi biases from
+`pii_head_config.json`. Without any of these the endpoint answers `501`.
+
+Aliases: `/v1/pii/trace` and `/pii/mask`.
+
+```shell
+curl http://localhost:8080/v1/pii/mask \
+    -H "Content-Type: application/json" \
+    -d '{
+        "text": "Hi, I am Daniel Whitfield and my email is daniels@meridiancap.com. Call me at 555-0142."
+    }'
+```
+
+```json
+{
+    "model": "PII-Tracer-backbone-F16.gguf",
+    "sensitivity": 0.02547701820731163,
+    "spans": [
+        { "label": "private_person", "start": 9, "end": 25, "text": "Daniel Whitfield", "score": 0.9996453523635864 },
+        { "label": "private_email", "start": 42, "end": 65, "text": "daniels@meridiancap.com", "score": 0.9990665316581726 },
+        { "label": "private_phone", "start": 78, "end": 86, "text": "555-0142", "score": 0.9981719255447388 }
+    ],
+    "masked_text": "Hi, I am [PRIVATE_PERSON] and my email is [PRIVATE_EMAIL]. Call me at [PRIVATE_PHONE].",
+    "usage": { "prompt_tokens": 33 }
+}
+```
+
+`start` and `end` are UTF-8 **codepoint** offsets, so `text[start:end]` in
+Python returns the span. `sensitivity` is the document-level score in `[0, 1]`.
+
+Request fields:
+
+| field | type | description |
+| --- | --- | --- |
+| `text` | string | single input |
+| `texts` | string[] | batch input, answered under `results` |
+| `return_masked` | bool | default `true`; set `false` to omit `masked_text` |
+| `viterbi_b_bias` | float | override the model's entering-span bias |
+| `viterbi_e_bias` | float | override the model's leaving-span bias |
+
+A batch response carries one result object per input plus a `usage` whose
+`prompt_tokens` is the sum over the batch. A text longer than one ubatch is
+rejected with `400`, because the backbone is non-causal and the whole prompt
+must be evaluated at once.
+
+In router mode the endpoint is proxied to the child that owns the model, which
+is loaded on demand by the first request.
+
 ### POST `/v1/responses/input_tokens`: Token Counting
 
 Similar to [Response input token counts API](https://developers.openai.com/api/reference/python/resources/responses/subresources/input_tokens/methods/count).

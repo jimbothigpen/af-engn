@@ -1584,6 +1584,32 @@ json server_task_result_decision::to_json() {
 }
 
 //
+// server_task_result_pii
+//
+json server_task_result_pii::to_json() {
+    json spans = json::array();
+    for (const auto & sp : pii.spans) {
+        spans.push_back(json {
+            {"label", sp.label},
+            {"start", sp.start},
+            {"end",   sp.end},
+            {"text",  sp.text},
+            {"score", sp.score},
+        });
+    }
+    json res = json {
+        {"index",       index},
+        {"n_tokens",    pii.n_tokens},
+        {"spans",       spans},
+        {"sensitivity", pii.has_sensitivity ? json(pii.sensitivity) : json(nullptr)},
+    };
+    if (!pii.masked_text.empty()) {
+        res["masked"] = pii.masked_text;
+    }
+    return res;
+}
+
+//
 // server_task_result_error
 //
 json server_task_result_error::to_json() {

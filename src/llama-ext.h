@@ -146,6 +146,12 @@ LLAMA_API bool llama_batch_ext_set_decision_group(struct llama_batch_ext * batch
 // Label of option i of a decision model ("<arch>.decision.labels"), nullptr past the last one
 LLAMA_API const char * llama_model_decision_label(const struct llama_model * model, uint32_t i);
 
+// Label of class i of a PII tracer model ("pii.labels"), nullptr past the last one
+LLAMA_API const char * llama_model_pii_label(const struct llama_model * model, uint32_t i);
+
+// Viterbi bias scalars of a PII tracer model ("pii.viterbi_b_bias", "pii.viterbi_e_bias"), 0 if absent
+LLAMA_API float llama_model_pii_bias(const struct llama_model * model, bool entering);
+
 //
 // model/context data extraction
 //

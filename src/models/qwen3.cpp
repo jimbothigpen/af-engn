@@ -32,6 +32,14 @@ void llama_model_qwen3::load_arch_tensors(llama_model_loader &) {
     dense_2_out_layers   = create_tensor(tn(LLM_TENSOR_DENSE_2_OUT, "weight"), {n_embd, hparams.n_embd_out()}, TENSOR_NOT_REQUIRED);
     dense_2_out_layers_b = create_tensor(tn(LLM_TENSOR_DENSE_2_OUT, "bias"),   {hparams.n_embd_out()        }, TENSOR_NOT_REQUIRED);
 
+    // PII tracer heads (PiiMaskingModel checkpoints), kept as host F32 and read by the server
+    if (hparams.n_pii_labels > 0) {
+        pii_token_cls_head   = create_tensor(tn(LLM_TENSOR_PII_TOKEN_CLS_HEAD,   "weight"), {n_embd, hparams.n_pii_labels}, 0);
+        pii_token_cls_head_b = create_tensor(tn(LLM_TENSOR_PII_TOKEN_CLS_HEAD,   "bias"),   {hparams.n_pii_labels},         0);
+        pii_sensitivity_head   = create_tensor(tn(LLM_TENSOR_PII_SENSITIVITY_HEAD, "weight"), {n_embd, 1}, 0);
+        pii_sensitivity_head_b = create_tensor(tn(LLM_TENSOR_PII_SENSITIVITY_HEAD, "bias"),   {1},         0);
+    }
+
     for (int i = 0; i < n_layer; ++i) {
         auto & layer = layers[i];
 
