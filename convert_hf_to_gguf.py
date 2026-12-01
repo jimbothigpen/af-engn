@@ -26,122 +26,6 @@ from conversion import (
     _mistral_common_installed,
     _mistral_import_error_msg,
 )
-from conversion.qwen import Qwen3Model
-
-
-# Canonical PiiMaskingModel BIOES label set used as fallback when config.json
-# does not explicitly list labels / id2label.
-_PII_LABELS = [
-    "O",
-    "B-private_person", "I-private_person", "E-private_person", "S-private_person",
-    "B-private_email", "I-private_email", "E-private_email", "S-private_email",
-    "B-private_phone", "I-private_phone", "E-private_phone", "S-private_phone",
-    "B-private_address", "I-private_address", "E-private_address", "S-private_address",
-    "B-private_url", "I-private_url", "E-private_url", "S-private_url",
-    "B-private_date", "I-private_date", "E-private_date", "S-private_date",
-    "B-account_number", "I-account_number", "E-account_number", "S-account_number",
-    "B-secret", "I-secret", "E-secret", "S-secret",
-    "B-other_pii", "I-other_pii", "E-other_pii", "S-other_pii",
-]
-_PII_HEADS = frozenset((
-    "token_cls_head.weight", "token_cls_head.bias",
-    "sensitivity_head.weight", "sensitivity_head.bias",
-))
-_PII_VITERBI = frozenset(("viterbi.b_bias", "viterbi.e_bias"))
-
-
-def _is_pii_masking_checkpoint(dir_model: Path) -> bool:
-    config_path = dir_model / "config.json"
-    if not config_path.is_file():
-        return False
-    import json
-    with open(config_path, encoding="utf-8") as f:
-        config = json.load(f)
-    return config.get("model_type") == "pii_masking" and config.get("architectures") == ["PiiMaskingModel"]
-
-
-@ModelBase.register_hparams_loader(_is_pii_masking_checkpoint)
-def _load_pii_masking_hparams(dir_model: Path) -> dict[str, Any]:
-    import json
-    import math
-    with open(dir_model / "config.json", encoding="utf-8") as f:
-        config = json.load(f)
-    backbone = config.get("backbone")
-    if not isinstance(backbone, dict):
-        raise ValueError("PiiMaskingModel config is missing a backbone config")
-    # Resolve BIOES labels from config.json when present, else fall back to canonical list.
-    labels: list[str]
-    if isinstance(config.get("labels"), list) and config["labels"] and all(isinstance(x, str) for x in config["labels"]):
-        labels = list(config["labels"])
-    elif isinstance(config.get("id2label"), dict) and config["id2label"]:
-        try:
-            ordered = sorted(((int(k), v) for k, v in config["id2label"].items()), key=lambda kv: kv[0])
-        except (TypeError, ValueError) as e:
-            raise ValueError(f"PiiMaskingModel config has invalid id2label keys: {e}") from e
-        if [k for k, _ in ordered] != list(range(len(ordered))) or not all(isinstance(v, str) for _, v in ordered):
-            raise ValueError("PiiMaskingModel config id2label must map contiguous 0..N-1 indices to strings")
-        labels = [v for _, v in ordered]
-    else:
-        labels = list(_PII_LABELS)
-    num_token_labels = config.get("num_token_labels")
-    if num_token_labels is not None and num_token_labels != len(labels):
-        raise ValueError(
-            f"PiiMaskingModel config num_token_labels ({num_token_labels}) does not match label count ({len(labels)})"
-        )
-    raw_b_bias = config.get("viterbi_b_bias")
-    raw_e_bias = config.get("viterbi_e_bias")
-    b_bias = 0.0 if raw_b_bias is None else float(raw_b_bias)
-    e_bias = 0.0 if raw_e_bias is None else float(raw_e_bias)
-    if not math.isfinite(b_bias) or not math.isfinite(e_bias):
-        raise ValueError("PiiMaskingModel config viterbi biases must be finite numbers")
-    # TextModel reads Qwen hparams at the root.  Do not retain the wrapper's
-    # model_type/architecture: its tensors are a prefix-wrapped Qwen3 model.
-    hparams = dict(backbone)
-    hparams["architectures"] = ["PiiMaskingModel"]
-    hparams["pii"] = {
-        "labels": labels,
-        "viterbi_b_bias": b_bias,
-        "viterbi_e_bias": e_bias,
-    }
-    return hparams
-
-
-@ModelBase.register("PiiMaskingModel")
-class PiiMaskingModel(Qwen3Model):
-    """PiiMaskingModel's non-causal Qwen3 backbone and FP32 PII heads."""
-
-    model_arch = gguf.MODEL_ARCH.QWEN3
-
-    def filter_tensors(self, item):
-        name, gen = item
-        if name.startswith("backbone."):
-            # Qwen3Model expects base-model names, which it maps as Qwen2Model.
-            return name.removeprefix("backbone."), gen
-        if name in _PII_HEADS:
-            return item
-        # Viterbi biases are GGUF metadata and its transition mask is
-        # reconstructed by the consumer from the canonical labels.
-        if name in _PII_VITERBI or name == "viterbi.transition_mask":
-            return None
-        return super().filter_tensors(item)
-
-    def set_gguf_parameters(self):
-        super().set_gguf_parameters()  # the backbone's is_causal=False already sets non-causal attention
-        pii = self.hparams["pii"]
-        self.gguf_writer.add_array("pii.labels", pii["labels"])
-        self.gguf_writer.add_float32("pii.viterbi_b_bias", pii["viterbi_b_bias"])
-        self.gguf_writer.add_float32("pii.viterbi_e_bias", pii["viterbi_e_bias"])
-
-    def modify_tensors(self, data_torch, name: str, bid: int | None) -> Iterable[tuple[str, torch.Tensor]]:
-        if name in _PII_HEADS:
-            yield f"pii.{name}", data_torch
-            return
-        yield from super().modify_tensors(data_torch, name, bid)
-
-    def tensor_force_quant(self, name: str, new_name: str, bid: int | None, n_dims: int):
-        if new_name in {f"pii.{name}" for name in _PII_HEADS}:
-            return gguf.GGMLQuantizationType.F32
-        return super().tensor_force_quant(name, new_name, bid, n_dims)
 
 
 def split_str_to_n_bytes(split_str: str) -> int:
@@ -376,14 +260,11 @@ def main() -> None:
         if not is_mistral_format:
             model_architecture = get_model_architecture(hparams, model_type)
             logger.info(f"Model architecture: {model_architecture}")
-            if model_architecture == "PiiMaskingModel" and model_type == ModelType.TEXT:
-                model_class = PiiMaskingModel
-            else:
-                try:
-                    model_class = get_model_class(model_architecture, mmproj=(model_type == ModelType.MMPROJ))
-                except NotImplementedError:
-                    logger.error(f"Model {model_architecture} is not supported")
-                    sys.exit(1)
+            try:
+                model_class = get_model_class(model_architecture, mmproj=(model_type == ModelType.MMPROJ))
+            except NotImplementedError:
+                logger.error(f"Model {model_architecture} is not supported")
+                sys.exit(1)
         elif args.mmproj:
             assert hparams.get("vision_encoder") is not None, "This model does not support multimodal"
             from conversion.pixtral import PixtralModel

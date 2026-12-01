@@ -5408,13 +5408,14 @@ server_context_meta server_context::get_meta() const {
         /* model_aliases           */ impl->model_aliases,
         /* model_tags              */ impl->model_tags,
         /* model_path              */ impl->params_base.model.path,
-        /* model_output_modalities */ server_model_output_modalities(impl->model_tgt, impl->has_cap_chat(), impl->has_cap_tts()),
+        /* model_output_modalities */ server_model_output_modalities(impl->model_tgt, impl->has_cap_chat(), impl->has_cap_tts(), impl->pii.enabled()),
         /* has_mtmd                */ impl->mctx != nullptr,
         /* has_inp_image           */ impl->chat_params.allow_image,
         /* has_inp_audio           */ impl->chat_params.allow_audio,
         /* has_inp_video           */ impl->chat_params.allow_video,
         /* has_cap_chat            */ impl->has_cap_chat(),
         /* has_cap_tts             */ impl->has_cap_tts(),
+        /* has_cap_pii             */ impl->pii.enabled(),
         /* has_audio_stream        */ impl->mtmd_cap.audio_stream,
         /* tts_voices              */ std::move(tts_voices),
         /* json_ui_settings        */ impl->json_ui_settings,
@@ -5841,6 +5842,16 @@ static json get_res_model_info(const server_context_meta & meta) {
 static json get_res_models(const server_context_meta & meta) {
     // note: do NOT use ctx_server here, otherwise it's not possible to use this during sleep
 
+    json capabilities = json::array();
+    if (meta.has_cap_pii) {
+        capabilities.push_back("pii");
+    } else {
+        capabilities.push_back("completion");
+        if (meta.has_mtmd) {
+            capabilities.push_back("multimodal");
+        }
+    }
+
     return json{
         {"models", json::array({
             {
@@ -5852,7 +5863,7 @@ static json get_res_models(const server_context_meta & meta) {
                 {"type", "model"},
                 {"description", ""},
                 {"tags", json::array({""})},
-                {"capabilities", meta.has_mtmd ? json::array({"completion","multimodal"}) : json::array({"completion"})},
+                {"capabilities", capabilities},
                 {"parameters", ""},
                 {"details", {
                     {"parent_model", ""},

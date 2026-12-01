@@ -123,10 +123,10 @@ std::string pcm_f32_to_s16(const float * samples, size_t n);
 //
 
 // output modalities for architecture.output_modalities in GET /models
-// has_cap_chat: false for a tts-only model, has_cap_tts: the model can generate audio
-std::vector<std::string> server_model_output_modalities(common_decision_type decision_type, bool has_cap_chat, bool has_cap_tts);
+// has_cap_chat: false for a tts-only model, has_cap_tts: the model can generate audio, has_cap_pii: PII tracer model
+std::vector<std::string> server_model_output_modalities(common_decision_type decision_type, bool has_cap_chat, bool has_cap_tts, bool has_cap_pii = false);
 // same, with the decision type read from a loaded model
-std::vector<std::string> server_model_output_modalities(const llama_model * model, bool has_cap_chat, bool has_cap_tts);
+std::vector<std::string> server_model_output_modalities(const llama_model * model, bool has_cap_chat, bool has_cap_tts, bool has_cap_pii = false);
 
 // architecture object of GET /models; shared by the direct server and the router
 json server_model_architecture_json(

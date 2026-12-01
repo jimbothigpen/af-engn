@@ -208,6 +208,8 @@ common_memory_reports common_measure_memory(common_params & params) {
     auto mparams = common_model_params_to_llama(params);
     auto cparams = common_context_params_to_llama(params);
 
+    common_apply_pii_embedding_mode(params, cparams);
+
     // max: what --fit picks now, no-op with -fit off
     {
         auto mparams_fit = mparams;

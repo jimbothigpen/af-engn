@@ -1020,6 +1020,7 @@ struct common_gguf_info {
     common_decision_type decision_type = COMMON_DECISION_TYPE_UNKNOWN; // UNKNOWN if the file is missing, unreadable, or invalid
     uint32_t             n_ctx_train   = 0;                            // 0 if unknown
     bool                 has_chat_tmpl = false;                        // has the default tokenizer.chat_template
+    bool                 has_pii       = false;                        // has non-empty pii.labels
 };
 
 common_gguf_info common_get_gguf_info(const std::string & fname);
@@ -1051,6 +1052,9 @@ struct llama_context_params common_context_params_to_llama(const common_params &
 
 // apply --fit to mparams and cparams, no-op if params.fit_params is false
 void common_fit_apply(common_params & params, struct llama_model_params & mparams, struct llama_context_params & cparams);
+
+// enable per-token unpooled embeddings when --pii-heads is set or the GGUF has pii.labels
+bool common_apply_pii_embedding_mode(common_params & params, struct llama_context_params & cparams);
 
 struct llama_model * common_model_load(const std::vector<std::string> & paths, const struct llama_model_params & mparams);
 

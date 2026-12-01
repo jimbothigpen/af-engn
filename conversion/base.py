@@ -249,6 +249,35 @@ class ModelBase:
 
         return self.index_local_tensors("model" if not self.is_mistral_format else "consolidated")
 
+    def _index_safetensors_part(
+        self,
+        part_path: Path,
+        tensors: dict[str, Callable[[], Tensor]],
+        tensor_names_from_parts: set[str] | None = None,
+        *,
+        skip_existing: bool = False,
+    ) -> None:
+        with cast(ContextManager[Any], gguf.utility.SafetensorsLocal(part_path)) as model_part:
+            assert model_part is not None
+            for name in model_part.keys():
+                if tensor_names_from_parts is not None:
+                    tensor_names_from_parts.add(name)
+                if skip_existing and name in self._source_tensor_names:
+                    continue
+                data: gguf.utility.LocalTensor = model_part[name]
+                if self.lazy:
+                    data_gen = lambda data=data: LazyTorchTensor.from_local_tensor(data)  # noqa: E731
+                else:
+                    dtype = LazyTorchTensor._dtype_str_map[data.dtype]
+                    data_gen = lambda data=data, dtype=dtype: torch.from_numpy(data.mmap_bytes()).view(dtype).reshape(data.shape)  # noqa: E731
+                titem = self.filter_tensors((name, data_gen))
+                if titem and skip_existing and titem[0] in tensors:
+                    continue
+                self._source_tensor_names[name] = titem[0] if titem else None
+                if titem:
+                    tname, tgen = titem
+                    tensors[tname] = tgen
+
     # index the local "<prefix>*.safetensors" files (or pytorch_model*.bin), through filter_tensors
     def index_local_tensors(self, prefix: str) -> dict[str, Callable[[], Tensor]]:
         tensors: dict[str, Callable[[], Tensor]] = {}

@@ -223,7 +223,10 @@ std::string pcm_f32_to_s16(const float * samples, size_t n) {
 // model output modalities
 //
 
-std::vector<std::string> server_model_output_modalities(common_decision_type decision_type, bool has_cap_chat, bool has_cap_tts) {
+std::vector<std::string> server_model_output_modalities(common_decision_type decision_type, bool has_cap_chat, bool has_cap_tts, bool has_cap_pii) {
+    if (has_cap_pii) {
+        return {"pii"};
+    }
     std::vector<std::string> out;
     switch (decision_type) {
         case COMMON_DECISION_TYPE_OPENJEV:
@@ -261,8 +264,8 @@ std::vector<std::string> server_model_output_modalities(common_decision_type dec
     return out;
 }
 
-std::vector<std::string> server_model_output_modalities(const llama_model * model, bool has_cap_chat, bool has_cap_tts) {
-    return server_model_output_modalities(common_get_decision_type(model), has_cap_chat, has_cap_tts);
+std::vector<std::string> server_model_output_modalities(const llama_model * model, bool has_cap_chat, bool has_cap_tts, bool has_cap_pii) {
+    return server_model_output_modalities(common_get_decision_type(model), has_cap_chat, has_cap_tts, has_cap_pii);
 }
 
 json server_model_architecture_json(

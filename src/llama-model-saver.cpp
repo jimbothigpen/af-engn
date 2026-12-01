@@ -498,6 +498,12 @@ void llama_model_saver::add_kv_from_model() {
 
     add_kv(LLM_KV_CLASSIFIER_OUTPUT_LABELS,          model->classifier_labels);
 
+    if (!model->pii_labels.empty()) {
+        add_kv(LLM_KV_PII_LABELS,                    model->pii_labels);
+        add_kv(LLM_KV_PII_VITERBI_B_BIAS,            hparams.pii_viterbi_b_bias);
+        add_kv(LLM_KV_PII_VITERBI_E_BIAS,            hparams.pii_viterbi_e_bias);
+    }
+
     add_kv(LLM_KV_SHORTCONV_L_CACHE,                 hparams.n_shortconv_l_cache);
 
     const bool xielu_per_layer = model->arch == LLM_ARCH_APERTUS;
@@ -544,6 +550,10 @@ void llama_model_saver::add_tensors_from_model() {
     add_tensor(model->cls_out);
     add_tensor(model->cls_out_b);
     add_tensor(model->cls_norm);
+    add_tensor(model->pii_token_cls_head);
+    add_tensor(model->pii_token_cls_head_b);
+    add_tensor(model->pii_sensitivity_head);
+    add_tensor(model->pii_sensitivity_head_b);
     add_tensor(model->hrm_z_l_init);
     add_tensor(model->stream_embd);
     add_tensor(model->depth_mem_state_write);

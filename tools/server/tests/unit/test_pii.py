@@ -235,10 +235,12 @@ def test_pii_disabled():
 def test_pii_models_endpoint():
     global server
     server.start()
-    # the PII endpoints must not break the model listing
+    # the PII endpoints must not break the model listing and should report pii output modality
     res = server.make_request("GET", "/v1/models")
     assert res.status_code == 200
     assert len(res.body["data"]) == 1
+    assert res.body["data"][0]["architecture"]["output_modalities"] == ["pii"]
+    assert res.body["models"][0]["capabilities"] == ["pii"]
 
 def test_pii_router_mode(tmp_path):
     global server
@@ -268,6 +270,13 @@ def test_pii_router_mode(tmp_path):
     server.model_hf_repo = None
     server.models_preset = str(preset)
     server.start()
+
+    # offline capability discovery before the child loads
+    res_models = server.make_request("GET", "/v1/models")
+    assert res_models.status_code == 200
+    pii_entry = next((m for m in res_models.body["data"] if m["id"] == "pii-tracer"), None)
+    assert pii_entry is not None
+    assert pii_entry["architecture"]["output_modalities"] == ["pii"]
 
     res = server.make_request("POST", "/v1/pii/mask", data={
         "model": "pii-tracer",

@@ -358,7 +358,9 @@ void server_model_meta::update_caps(const common_params & base) {
     common_params params;
     params.model = base.model;
     // --no-mmproj applies to child models and blocks auto-attached projectors
-    params.no_mmproj = base.no_mmproj;
+    params.no_mmproj  = base.no_mmproj;
+    params.pii_heads  = base.pii_heads;
+    params.pii_config = base.pii_config;
     try {
         preset.apply_to_params(params, {
             "LLAMA_ARG_MODEL",
@@ -368,6 +370,8 @@ void server_model_meta::update_caps(const common_params & base) {
             "LLAMA_ARG_MMPROJ_AUTO",
             "LLAMA_ARG_HF_REPO",
             "LLAMA_ARG_HF_FILE",
+            "LLAMA_ARG_PII_HEADS",
+            "LLAMA_ARG_PII_CONFIG",
         });
         params.offline = true;
         common_models_handler handler = common_models_handler_init(params, LLAMA_EXAMPLE_SERVER);
@@ -393,12 +397,14 @@ void server_model_meta::update_caps(const common_params & base) {
     }
 
     // read the output modalities and the trained context from the GGUF metadata
-    std::vector<std::string> output_modalities = {"text"};
+    bool has_pii = !params.pii_heads.empty();
+    std::vector<std::string> output_modalities = has_pii ? std::vector<std::string>{"pii"} : std::vector<std::string>{"text"};
     if (!params.model.path.empty()) {
         const common_gguf_info info = common_get_gguf_info(params.model.path);
         // same rule as mtmd_helper_get_capabilities()
         const bool can_chat = !gen_audio || info.has_chat_tmpl;
-        output_modalities = server_model_output_modalities(info.decision_type, can_chat, gen_audio);
+        has_pii = has_pii || info.has_pii;
+        output_modalities = server_model_output_modalities(info.decision_type, can_chat, gen_audio, has_pii);
         n_ctx_train       = info.n_ctx_train;
     }
 
