@@ -244,14 +244,6 @@ static __device__ __forceinline__ float iq1_bn_value(const void * row, int64_t i
     return d * (float)(vs - 1);
 }
 
-template<typename dst_t>
-static __device__ __forceinline__ void dequantize_iq1_bn(const void * row, const int64_t ib, dst_t * y, const int tid) {
-    for (int j = tid; j < QK_IQ1BN; j += 32) {
-        y[j] = ggml_cuda_cast<dst_t>(iq1_bn_value(row, ib*QK_IQ1BN + j));
-    }
-}
-
-
 static __device__ __forceinline__ float iq2_bn_value(const void * row, int64_t i) {
     float d;
     memcpy(&d, row, sizeof(d));
@@ -261,13 +253,6 @@ static __device__ __forceinline__ float iq2_bn_value(const void * row, int64_t i
     const int k = in_block / 16;
     const int code = (x->qs[j] >> (2*k)) & 3;
     return d * (float)(code - 1);
-}
-
-template<typename dst_t>
-static __device__ __forceinline__ void dequantize_iq2_bn(const void * row, const int64_t ib, dst_t * y, const int tid) {
-    for (int j = tid; j < QK_IQ2BN; j += 32) {
-        y[j] = ggml_cuda_cast<dst_t>(iq2_bn_value(row, ib*QK_IQ2BN + j));
-    }
 }
 
 static __device__ __forceinline__ float q6_0_value(const void * row, int64_t i) {
@@ -281,25 +266,11 @@ static __device__ __forceinline__ float q6_0_value(const void * row, int64_t i) 
     return __half2float(x->d) * (float)(q - 32);
 }
 
-template<typename dst_t>
-static __device__ __forceinline__ void dequantize_q6_0(const void * row, const int64_t ib, dst_t * y, const int tid) {
-    for (int j = tid; j < QK6_0; j += 32) {
-        y[j] = ggml_cuda_cast<dst_t>(q6_0_value(row, ib*QK6_0 + j));
-    }
-}
-
 static __device__ __forceinline__ float pq2_0_value(const void * row, int64_t i) {
     const block_pq2_0 * x = (const block_pq2_0 *) row + (i / QK_PQ2_0);
     const int j = (int)(i % QK_PQ2_0);
     const int q = (x->qs[j >> 2] >> ((j & 3) * 2)) & 3;
     return (float)(q - 1) * __half2float(x->d);
-}
-
-template<typename dst_t>
-static __device__ __forceinline__ void dequantize_pq2_0(const void * row, const int64_t ib, dst_t * y, const int tid) {
-    for (int j = tid; j < QK_PQ2_0; j += 32) {
-        y[j] = ggml_cuda_cast<dst_t>(pq2_0_value(row, ib*QK_PQ2_0 + j));
-    }
 }
 
 static __device__ __forceinline__ float ptq1_0_value(const void * row, int64_t i) {
@@ -324,13 +295,6 @@ static __device__ __forceinline__ float ptq1_0_value(const void * row, int64_t i
     return (float)(xi - 1) * __half2float(x->d);
 }
 
-template<typename dst_t>
-static __device__ __forceinline__ void dequantize_ptq1_0(const void * row, const int64_t ib, dst_t * y, const int tid) {
-    for (int j = tid; j < QK_PTQ1_0; j += 32) {
-        y[j] = ggml_cuda_cast<dst_t>(ptq1_0_value(row, ib*QK_PTQ1_0 + j));
-    }
-}
-
 #define TQK6_LUT_QUALIFIER static __device__ __constant__ const
 #include "../ggml-tqk6-lut.h"
 #undef TQK6_LUT_QUALIFIER
@@ -349,13 +313,6 @@ static __device__ __forceinline__ float tqk6_value(const void * row, int64_t i) 
     return __half2float(x->d) * __half2float(__ushort_as_half(tqk6_lut_f16[2u*idx + (m & 1u)]));
 }
 
-template<typename dst_t>
-static __device__ __forceinline__ void dequantize_tqk6(const void * row, const int64_t ib, dst_t * y, const int tid) {
-    for (int j = tid; j < QK_TQK; j += 32) {
-        y[j] = ggml_cuda_cast<dst_t>(tqk6_value(row, ib*QK_TQK + j));
-    }
-}
-
 static __device__ __forceinline__ float tqk7_value(const void * row, int64_t i) {
     const block_tqk7 * x = (const block_tqk7 *) row + (i / QK_TQK);
     const uint32_t e = (uint32_t)(i % QK_TQK);
@@ -370,49 +327,101 @@ static __device__ __forceinline__ float tqk7_value(const void * row, int64_t i) 
     return __half2float(x->d) * __half2float(__ushort_as_half(tqk6_lut_f16[2u*idx + (m & 1u)]));
 }
 
-template<typename dst_t>
-static __device__ __forceinline__ void dequantize_tqk7(const void * row, const int64_t ib, dst_t * y, const int tid) {
-    for (int j = tid; j < QK_TQK; j += 32) {
-        y[j] = ggml_cuda_cast<dst_t>(tqk7_value(row, ib*QK_TQK + j));
-    }
-}
-
-
-static __device__ __forceinline__ float tq2_t_value(const void * row, int i) {
-const block_tq2_t & b = ((const block_tq2_t *) row)[i / QK_TQ2_T];
-const int j = i % QK_TQ2_T;
-const int t = j >> 2;
-const int m = j & 3;
-const uint32_t s = ((uint32_t) b.qs[(t + 31) & 31] << 8) | b.qs[t];
-const uint32_t x = (s & 0x7fffu) * 0x9e3779b1u;
-const uint32_t idx = m < 2 ? (x >> 21) : ((x >> 10) & 2047u);
-return __half2float(b.d) * __half2float(__ushort_as_half(tqk6_lut_f16[2*idx + (m & 1)]));
-}
-
-template<typename dst_t>
-static __device__ __forceinline__ void dequantize_tq2_t(const void * row, const int64_t ib, dst_t * y, const int tid) {
-for (int j = tid; j < QK_TQ2_T; j += 32) {
-y[j] = ggml_cuda_cast<dst_t>(tq2_t_value(row, ib*QK_TQ2_T + j));
-}
+static __device__ __forceinline__ float tq2_t_value(const void * row, int64_t i) {
+    const block_tq2_t & b = ((const block_tq2_t *) row)[i / QK_TQ2_T];
+    const int j = (int)(i % QK_TQ2_T);
+    const int t = j >> 2;
+    const int m = j & 3;
+    const uint32_t s = ((uint32_t) b.qs[(t + 31) & 31] << 8) | b.qs[t];
+    const uint32_t x = (s & 0x7fffu) * 0x9e3779b1u;
+    const uint32_t idx = m < 2 ? (x >> 21) : ((x >> 10) & 2047u);
+    return __half2float(b.d) * __half2float(__ushort_as_half(tqk6_lut_f16[2*idx + (m & 1)]));
 }
 
 static __device__ __forceinline__ float iq3_ks_value(const void * row, int64_t i) {
-const block_iq3_ks & b = ((const block_iq3_ks *) ((const char *) row + sizeof(half)))[i / QK_K];
-const int e = i % QK_K;
-const int t = e / 32;
-const int j = e % 32;
-const int ls = ((b.scales[t % 4] >> (4*(t / 4))) & 15) | (((b.extra >> t) & 1) << 4);
-const int page = (b.extra >> (8 + t)) & 1;
-const int q = ((b.qs[32*(t / 4) + j] >> (2*(t % 4))) & 3) | (((b.qh[j] >> t) & 1) << 2);
-const int8_t values[16] = {-63, -40, -23, -10, 1, 13, 28, 47, -59, -36, -19, -6, 5, 17, 32, 51};
-return __half2float(*(const half *) row) * (ls - 16) * values[8*page + q];
+    const block_iq3_ks & b = ((const block_iq3_ks *) ((const char *) row + sizeof(half)))[i / QK_K];
+    const int e = (int)(i % QK_K);
+    const int t = e / 32;
+    const int j = e % 32;
+    const int ls = ((b.scales[t % 4] >> (4*(t / 4))) & 15) | (((b.extra >> t) & 1) << 4);
+    const int page = (b.extra >> (8 + t)) & 1;
+    const int q = ((b.qs[32*(t / 4) + j] >> (2*(t % 4))) & 3) | (((b.qh[j] >> t) & 1) << 2);
+    const int8_t values[16] = {-63, -40, -23, -10, 1, 13, 28, 47, -59, -36, -19, -6, 5, 17, 32, 51};
+    return __half2float(*(const half *) row) * (ls - 16) * values[8*page + q];
+}
+
+static __device__ __forceinline__ float iq4_ks_value(const void * row, int64_t i) {
+    const int8_t values[32] = {
+        -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113,
+        -123, -100, -79, -61, -45, -31, -18,  -6, 5, 17, 29, 42, 57, 73, 93, 117,
+    };
+    const char * crow = (const char *) row;
+    const uint32_t dbits = uint32_t((uint8_t) crow[0]) | (uint32_t((uint8_t) crow[1]) << 8) |
+        (uint32_t((uint8_t) crow[2]) << 16) | (uint32_t((uint8_t) crow[3]) << 24);
+    const int64_t ib = i / QK_K;
+    const int e = (int)(i % QK_K);
+    const int g = e / 32;
+    const int j = e % 16;
+    const uint8_t * block = (const uint8_t *) (crow + sizeof(float) + ib*sizeof(block_iq4_ks));
+    const uint8_t scale = block[g];
+    const uint8_t q = block[8 + 16*g + j];
+    const float dl = __uint_as_float(dbits) * (int(scale & 254) - 127);
+    return dl * values[((scale & 1) << 4) + (e % 32 < 16 ? (q & 15) : (q >> 4))];
+}
+
+static __device__ __forceinline__ float iq4_kss_value(const void * row, int64_t i) {
+    const int8_t values[32] = {
+        -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113,
+        -123, -100, -79, -61, -45, -31, -18,  -6, 5, 17, 29, 42, 57, 73, 93, 117,
+    };
+    const uint8_t * bytes = (const uint8_t *) row;
+    float d;
+    memcpy(&d, row, sizeof(d));
+    const int64_t ib = i / QK_K;
+    const int e = (int)(i % QK_K);
+    const int g = e / 32;
+    const int j = e % 16;
+    const uint8_t * group = bytes + 4 + 128*ib + 16*g; // 4 + 128*N/256 row layout
+    int ls = 0;
+    for (int r = 0; r < 8; ++r) {
+        const uint16_t ur = uint16_t(group[2*r]) | (uint16_t(group[2*r + 1]) << 8);
+        ls |= (ur & 1) << r;
+    }
+    const int lane = j / 2;
+    const uint16_t u = uint16_t(group[2*lane]) | (uint16_t(group[2*lane + 1]) << 8);
+    const uint16_t aux = (u & 65534) ^ ((u & 65534) >> 1);
+    const uint8_t qbyte = (aux >> (8*(j % 2))) & 255;
+    const int q = e % 32 < 16 ? (qbyte & 15) : (qbyte >> 4);
+    return d * ((ls & 254) - 127) * values[((ls & 1) << 4) + q];
+}
+
+static __device__ __forceinline__ float iq5_ks_value(const void * row, int64_t i) {
+    const int8_t values[64] = {
+        -126, -114, -103, -92, -83, -74, -65, -57, -50, -43, -36, -30, -24, -18, -12, -6,
+        -1, 5, 11, 17, 23, 29, 36, 43, 51, 59, 68, 77, 87, 97, 109, 121,
+        -124, -112, -101, -90, -81, -72, -63, -55, -48, -41, -34, -28, -22, -16, -10, -4,
+        1, 7, 13, 19, 25, 31, 38, 45, 53, 61, 70, 79, 89, 99, 111, 123,
+    };
+    float d;
+    memcpy(&d, row, sizeof(d));
+    const int64_t ib = i / QK_K;
+    const int e = (int)(i % QK_K);
+    const int g = e / 64;
+    const int h = (e / 32) % 2;
+    const int j = e % 32;
+    const uint8_t * block = (const uint8_t *) ((const char *) row + 4 + 168*ib);
+    const uint8_t scale = block[2*g + h];
+    const uint8_t * qs = block + 8;
+    const uint8_t * qh = block + 136;
+    const int code = ((qs[32*g + j] >> (4*h)) & 15) | (((qh[j] >> (2*g + h)) & 1) << 4);
+    return d * ((int)(scale & 254) - 127) * values[((scale & 1) << 5) + code];
 }
 
 template<typename dst_t>
 static __device__ void dequantize_iq3_ks(const void * row, const int64_t ib, dst_t * y, const int tid) {
-for (int j = tid; j < QK_K; j += 32) {
-y[j] = ggml_cuda_cast<dst_t>(iq3_ks_value(row, ib*QK_K + j));
-}
+    for (int j = tid; j < QK_K; j += 32) {
+        y[j] = ggml_cuda_cast<dst_t>(iq3_ks_value(row, ib*QK_K + j));
+    }
 }
 
 template<typename dst_t>

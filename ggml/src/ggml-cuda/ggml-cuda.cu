@@ -2213,76 +2213,8 @@ static void ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
 // returns true if a scaled matmul applied its weight scale in-kernel (mmvq/mmq epilogue or cuBLASLt fp8 fold),
 // so the caller can skip the separate ggml_cuda_op_mul_mat_scale pass
 static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
-    if (src0->type == GGML_TYPE_IQ1_KT) {
-        ggml_cuda_mul_mat_iq1_kt(ctx, src0, src1, nullptr, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ2_KT) {
-        ggml_cuda_mul_mat_iq2_kt(ctx, src0, src1, nullptr, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ3_KT) {
-        ggml_cuda_mul_mat_iq3_kt(ctx, src0, src1, nullptr, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ4_KT) {
-        ggml_cuda_mul_mat_iq4_kt(ctx, src0, src1, nullptr, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ2_KL) {
-        ggml_cuda_mul_mat_iq2_kl(ctx, src0, src1, nullptr, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ1_BN) {
-        ggml_cuda_mul_mat_iq1_bn(ctx, src0, src1, nullptr, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_Q6_0) {
-        ggml_cuda_mul_mat_q6_0(ctx, src0, src1, nullptr, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_PQ2_0) {
-        ggml_cuda_mul_mat_pq2_0(ctx, src0, src1, nullptr, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_PTQ1_0) {
-        ggml_cuda_mul_mat_ptq1_0(ctx, src0, src1, nullptr, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_TQK6) {
-        ggml_cuda_mul_mat_tqk6(ctx, src0, src1, nullptr, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_TQK7) {
-        ggml_cuda_mul_mat_tqk7(ctx, src0, src1, nullptr, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_TQ2_T) {
-        ggml_cuda_mul_mat_tq2_t(ctx, src0, src1, nullptr, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ2_BN) {
-        ggml_cuda_mul_mat_iq2_bn(ctx, src0, src1, nullptr, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ2_KS) {
-        ggml_cuda_mul_mat_iq2_ks(ctx, src0, src1, nullptr, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ3_KS) {
-        ggml_cuda_mul_mat_iq3_ks(ctx, src0, src1, nullptr, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ4_KS) {
-        ggml_cuda_mul_mat_iq4_ks(ctx, src0, src1, nullptr, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ4_KSS) {
-        ggml_cuda_mul_mat_iq4_kss(ctx, src0, src1, nullptr, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ5_KS) {
-        ggml_cuda_mul_mat_iq5_ks(ctx, src0, src1, nullptr, dst);
+    if (ggml_cuda_is_custom_scalar_quant(src0->type)) {
+        ggml_cuda_mul_mat_custom_scalar(ctx, src0, src1, nullptr, dst);
         return false;
     }
     GGML_TENSOR_BINARY_OP_LOCALS
@@ -2369,10 +2301,7 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
 static bool ggml_cuda_mul_mat_id_needs_sync(const ggml_tensor * dst, const int cc) {
     const ggml_tensor * src0 = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
-    if (src0->type == GGML_TYPE_IQ2_KS || src0->type == GGML_TYPE_IQ3_KS || src0->type == GGML_TYPE_IQ4_KS) {
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ4_KSS || src0->type == GGML_TYPE_IQ5_KS || src0->type == GGML_TYPE_IQ1_KT || src0->type == GGML_TYPE_IQ2_KT || src0->type == GGML_TYPE_IQ3_KT || src0->type == GGML_TYPE_IQ4_KT) {
+    if (ggml_cuda_is_custom_scalar_quant(src0->type)) {
         return false;
     }
     const int warp_size = ggml_cuda_info().devices[ggml_cuda_get_device()].warp_size;
@@ -2411,76 +2340,8 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
     const ggml_tensor * src0 = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
     const ggml_tensor * ids  = dst->src[2];
-    if (src0->type == GGML_TYPE_IQ1_KT) {
-        ggml_cuda_mul_mat_iq1_kt(ctx, src0, src1, ids, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ2_KT) {
-        ggml_cuda_mul_mat_iq2_kt(ctx, src0, src1, ids, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ3_KT) {
-        ggml_cuda_mul_mat_iq3_kt(ctx, src0, src1, ids, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ4_KT) {
-        ggml_cuda_mul_mat_iq4_kt(ctx, src0, src1, ids, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ2_KL) {
-        ggml_cuda_mul_mat_iq2_kl(ctx, src0, src1, ids, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ1_BN) {
-        ggml_cuda_mul_mat_iq1_bn(ctx, src0, src1, ids, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_Q6_0) {
-        ggml_cuda_mul_mat_q6_0(ctx, src0, src1, ids, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_PQ2_0) {
-        ggml_cuda_mul_mat_pq2_0(ctx, src0, src1, ids, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_PTQ1_0) {
-        ggml_cuda_mul_mat_ptq1_0(ctx, src0, src1, ids, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_TQK6) {
-        ggml_cuda_mul_mat_tqk6(ctx, src0, src1, ids, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_TQK7) {
-        ggml_cuda_mul_mat_tqk7(ctx, src0, src1, ids, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_TQ2_T) {
-        ggml_cuda_mul_mat_tq2_t(ctx, src0, src1, ids, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ2_BN) {
-        ggml_cuda_mul_mat_iq2_bn(ctx, src0, src1, ids, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ2_KS) {
-        ggml_cuda_mul_mat_iq2_ks(ctx, src0, src1, ids, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ3_KS) {
-        ggml_cuda_mul_mat_iq3_ks(ctx, src0, src1, ids, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ4_KS) {
-        ggml_cuda_mul_mat_iq4_ks(ctx, src0, src1, ids, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ4_KSS) {
-        ggml_cuda_mul_mat_iq4_kss(ctx, src0, src1, ids, dst);
-        return false;
-    }
-    if (src0->type == GGML_TYPE_IQ5_KS) {
-        ggml_cuda_mul_mat_iq5_ks(ctx, src0, src1, ids, dst);
+    if (ggml_cuda_is_custom_scalar_quant(src0->type)) {
+        ggml_cuda_mul_mat_custom_scalar(ctx, src0, src1, ids, dst);
         return false;
     }
 
@@ -4312,109 +4173,12 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
         }
     }
 
-    if (op->src[0] && op->src[0]->type == GGML_TYPE_IQ1_KT) {
+    if (op->src[0] && ggml_cuda_is_custom_scalar_quant(op->src[0]->type)) {
         if (op->op == GGML_OP_GET_ROWS) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%32 == 0;
+            return ggml_cuda_custom_scalar_quant_get_rows_supported(op);
         }
         if (op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%256 == 0 && op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
-        }
-    }
-
-    if (op->src[0] && op->src[0]->type == GGML_TYPE_IQ2_KT) {
-        if (op->op == GGML_OP_GET_ROWS) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%32 == 0;
-        }
-        if (op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%256 == 0 && op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
-        }
-    }
-    if (op->src[0] && op->src[0]->type == GGML_TYPE_IQ3_KT) {
-        if (op->op == GGML_OP_GET_ROWS) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%32 == 0;
-        }
-        if (op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%256 == 0 && op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
-        }
-    }
-    if (op->src[0] && op->src[0]->type == GGML_TYPE_IQ4_KT) {
-        if (op->op == GGML_OP_GET_ROWS) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%32 == 0;
-        }
-        if (op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%256 == 0 && op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
-        }
-    }
-    if (op->src[0] && op->src[0]->type == GGML_TYPE_IQ2_KL) {
-        if (op->op == GGML_OP_GET_ROWS) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%256 == 0;
-        }
-        if (op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%256 == 0 && op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
-        }
-    }
-    if (op->src[0] && op->src[0]->type == GGML_TYPE_IQ1_BN) {
-        if (op->op == GGML_OP_GET_ROWS) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%QK_IQ1BN == 0;
-        }
-        if (op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%QK_IQ1BN == 0 && op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
-        }
-    }
-    if (op->src[0] && op->src[0]->type == GGML_TYPE_Q6_0) {
-        if (op->op == GGML_OP_GET_ROWS) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%QK6_0 == 0;
-        }
-        if (op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%QK6_0 == 0 && op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
-        }
-    }
-    if (op->src[0] && op->src[0]->type == GGML_TYPE_PQ2_0) {
-        if (op->op == GGML_OP_GET_ROWS) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%QK_PQ2_0 == 0;
-        }
-        if (op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%QK_PQ2_0 == 0 && op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
-        }
-    }
-    if (op->src[0] && op->src[0]->type == GGML_TYPE_PTQ1_0) {
-        if (op->op == GGML_OP_GET_ROWS) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%QK_PTQ1_0 == 0;
-        }
-        if (op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%QK_PTQ1_0 == 0 && op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
-        }
-    }
-    if (op->src[0] && op->src[0]->type == GGML_TYPE_TQK6) {
-        if (op->op == GGML_OP_GET_ROWS) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%QK_TQK == 0;
-        }
-        if (op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%QK_TQK == 0 && op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
-        }
-    }
-    if (op->src[0] && op->src[0]->type == GGML_TYPE_TQK7) {
-        if (op->op == GGML_OP_GET_ROWS) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%QK_TQK == 0;
-        }
-        if (op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%QK_TQK == 0 && op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
-        }
-    }
-    if (op->src[0] && op->src[0]->type == GGML_TYPE_TQ2_T) {
-if (op->op == GGML_OP_GET_ROWS) {
-return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%QK_TQ2_T == 0;
-}
-if (op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID) {
-return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%QK_TQ2_T == 0 && op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
-}
-}
-if (op->src[0] && op->src[0]->type == GGML_TYPE_IQ2_BN) {
-        if (op->op == GGML_OP_GET_ROWS) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%QK_IQ2BN == 0;
-        }
-        if (op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID) {
-            return op->src[0]->ne[0] > 0 && op->src[0]->ne[0]%QK_IQ2BN == 0 && op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
+            return ggml_cuda_custom_scalar_quant_mul_mat_supported(op);
         }
     }
     switch (op->op) {
@@ -4538,11 +4302,6 @@ if (op->src[0] && op->src[0]->type == GGML_TYPE_IQ2_BN) {
                     case GGML_TYPE_IQ4_NL:
                     case GGML_TYPE_IQ4_XS:
                     case GGML_TYPE_IQ4_K:
-                    case GGML_TYPE_IQ2_KS:
-                    case GGML_TYPE_IQ3_KS:
-                    case GGML_TYPE_IQ4_KS:
-                    case GGML_TYPE_IQ4_KSS:
-                    case GGML_TYPE_IQ5_KS:
                     case GGML_TYPE_IQ2_K:
                     case GGML_TYPE_IQ3_K:
                     case GGML_TYPE_IQ5_K:
@@ -4584,11 +4343,6 @@ if (op->src[0] && op->src[0]->type == GGML_TYPE_IQ2_BN) {
                     case GGML_TYPE_IQ1_M:
                     case GGML_TYPE_IQ4_XS:
                     case GGML_TYPE_IQ4_K:
-                    case GGML_TYPE_IQ2_KS:
-                    case GGML_TYPE_IQ3_KS:
-                    case GGML_TYPE_IQ4_KS:
-                    case GGML_TYPE_IQ4_KSS:
-                    case GGML_TYPE_IQ5_KS:
                     case GGML_TYPE_IQ2_K:
                     case GGML_TYPE_IQ3_K:
                     case GGML_TYPE_IQ5_K:

@@ -2,37 +2,95 @@
 #include "quantize.cuh"
 #include "dequantize.cuh"
 
-struct iq1_kt_shape {
+struct custom_scalar_shape {
     int64_t ne[4];
     size_t  nb[4];
 };
 
-static __global__ void mul_mat_iq1_kt_kernel(const char * x, const char * y, const char * ids, char * dst,
-        iq1_kt_shape a, iq1_kt_shape b, iq1_kt_shape d, size_t ids_stride) {
+bool ggml_cuda_is_custom_scalar_quant(enum ggml_type type) {
+    switch (type) {
+        case GGML_TYPE_IQ2_KS:
+        case GGML_TYPE_IQ3_KS:
+        case GGML_TYPE_IQ4_KS:
+        case GGML_TYPE_IQ4_KSS:
+        case GGML_TYPE_IQ5_KS:
+        case GGML_TYPE_IQ1_KT:
+        case GGML_TYPE_IQ2_KT:
+        case GGML_TYPE_IQ3_KT:
+        case GGML_TYPE_IQ4_KT:
+        case GGML_TYPE_IQ2_KL:
+        case GGML_TYPE_IQ1_BN:
+        case GGML_TYPE_IQ2_BN:
+        case GGML_TYPE_Q6_0:
+        case GGML_TYPE_PQ2_0:
+        case GGML_TYPE_PTQ1_0:
+        case GGML_TYPE_TQK6:
+        case GGML_TYPE_TQK7:
+        case GGML_TYPE_TQ2_T:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool ggml_cuda_custom_scalar_quant_mul_mat_supported(const ggml_tensor * op) {
+    const ggml_tensor * a = op->src[0];
+    const ggml_tensor * b = op->src[1];
+    if (!a || !b || !ggml_cuda_is_custom_scalar_quant(a->type)) {
+        return false;
+    }
+    return a->ne[0] > 0 &&
+           a->ne[0] % ggml_blck_size(a->type) == 0 &&
+           !ggml_is_transposed(a) &&
+           b->type == GGML_TYPE_F32 &&
+           op->type == GGML_TYPE_F32;
+}
+
+bool ggml_cuda_custom_scalar_quant_get_rows_supported(const ggml_tensor * op) {
+    const ggml_tensor * a = op->src[0];
+    const ggml_tensor * b = op->src[1];
+    if (!a || !b || !ggml_cuda_is_custom_scalar_quant(a->type)) {
+        return false;
+    }
+    const bool dst_ok = op->type == GGML_TYPE_F32 ||
+                        op->type == GGML_TYPE_F16 ||
+                        op->type == GGML_TYPE_BF16 ||
+                        op->type == GGML_TYPE_I32;
+    return dst_ok &&
+           b->type == GGML_TYPE_I32 &&
+           b->ne[3] == 1 &&
+           a->ne[0] > 0 &&
+           a->ne[0] % ggml_row_blck_size(a->type) == 0;
+}
+
+template <typename ValueFn>
+static __global__ void mul_mat_custom_scalar_kernel(
+        const char * x, const char * y, const char * ids, char * dst,
+        custom_scalar_shape a, custom_scalar_shape b, custom_scalar_shape d, size_t ids_stride) {
     __shared__ float sums[256];
-    const int64_t row  = blockIdx.x; // dst dim 0: rows of as (a->ne[1])
+    const int64_t row  = blockIdx.x; // dst dim 0: rows of a (a->ne[1])
     const int64_t slot = blockIdx.y; // dst dim 1: expert slot (ids->ne[0]) or b column
     for (int64_t z = blockIdx.z; z < d.ne[2]*d.ne[3]; z += gridDim.z) {
         const int64_t channel = z % d.ne[2];
         const int64_t sample  = z / d.ne[2];
-        const int32_t id = ids ? *(const int32_t *)(ids + channel*ids_stride + slot*sizeof(int32_t)) : 0;
+        const int32_t id      = ids ? *(const int32_t *)(ids + channel*ids_stride + slot*sizeof(int32_t)) : 0;
         // an id of -1 (or any negative) skips the slot: no matrix is selected, the result row is zero
-        const bool    skip   = ids && id < 0;
-        const int64_t expert = ids ? int64_t(skip ? 0 : id) : channel/(d.ne[2]/a.ne[2]);
-        const char * xr = x + row*a.nb[1] + expert*a.nb[2] + (sample/(d.ne[3]/a.ne[3]))*a.nb[3];
-        const char * yr = ids ? y + (slot % b.ne[1])*b.nb[1] + channel*b.nb[2]
-                              : y + slot*b.nb[1] + channel*b.nb[2] + sample*b.nb[3];
+        const bool    skip    = ids && id < 0;
+        const int64_t expert  = ids ? int64_t(skip ? 0 : id) : channel / (d.ne[2] / a.ne[2]);
+        const char *  xr      = x + row*a.nb[1] + expert*a.nb[2] + (sample / (d.ne[3] / a.ne[3]))*a.nb[3];
+        const char *  yr      = ids ? y + (slot % b.ne[1])*b.nb[1] + channel*b.nb[2]
+                                    : y + slot*b.nb[1] + channel*b.nb[2] + sample*b.nb[3];
         float sum = 0.0f;
         if (!skip) {
             for (int64_t k = threadIdx.x; k < a.ne[0]; k += blockDim.x) {
-                sum += iq1_kt_value(xr, k, a.ne[0]) * *(const float *)(yr + k*b.nb[0]);
+                sum += ValueFn::eval(xr, k, a.ne[0]) * *(const float *)(yr + k*b.nb[0]);
             }
         }
         sums[threadIdx.x] = sum;
         __syncthreads();
         for (int n = 128; n > 0; n /= 2) {
             if (threadIdx.x < n) {
-                sums[threadIdx.x] += sums[threadIdx.x+n];
+                sums[threadIdx.x] += sums[threadIdx.x + n];
             }
             __syncthreads();
         }
@@ -43,1006 +101,77 @@ static __global__ void mul_mat_iq1_kt_kernel(const char * x, const char * y, con
     }
 }
 
-void ggml_cuda_mul_mat_iq1_kt(ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
+template <typename ValueFn>
+static void launch_mul_mat_custom_scalar(
+        ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
         const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
-    GGML_ASSERT(src0->ne[0]%256 == 0 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
-    iq1_kt_shape a{}, b{}, d{};
-    for (int i = 0; i < 4; ++i) {
-        a.ne[i] = src0->ne[i]; a.nb[i] = src0->nb[i];
-        b.ne[i] = src1->ne[i]; b.nb[i] = src1->nb[i];
-        d.ne[i] = dst->ne[i]; d.nb[i] = dst->nb[i];
-    }
-    const dim3 grid(dst->ne[0],dst->ne[1],std::min<int64_t>(dst->ne[2]*dst->ne[3],65535));
-    mul_mat_iq1_kt_kernel<<<grid,256,0,ctx.stream()>>>((const char *)src0->data,
-        (const char *)src1->data,ids ? (const char *)ids->data : nullptr,(char *)dst->data,
-        a,b,d,ids ? ids->nb[1] : 0);
-}
-
-struct iq2_kt_shape {
-int64_t ne[4];
-size_t  nb[4];
-};
-
-static __global__ void mul_mat_iq2_kt_kernel(const char * x, const char * y, const char * ids, char * dst,
-iq2_kt_shape a, iq2_kt_shape b, iq2_kt_shape d, size_t ids_stride) {
-__shared__ float sums[256];
-const int64_t row  = blockIdx.x;
-const int64_t slot = blockIdx.y;
-for (int64_t z = blockIdx.z; z < d.ne[2]*d.ne[3]; z += gridDim.z) {
-const int64_t channel = z % d.ne[2];
-const int64_t sample  = z / d.ne[2];
-const int32_t id = ids ? *(const int32_t *)(ids + channel*ids_stride + slot*sizeof(int32_t)) : 0;
-const bool    skip   = ids && id < 0;
-const int64_t expert = ids ? int64_t(skip ? 0 : id) : channel/(d.ne[2]/a.ne[2]);
-const char * xr = x + row*a.nb[1] + expert*a.nb[2] + (sample/(d.ne[3]/a.ne[3]))*a.nb[3];
-const char * yr = ids ? y + (slot % b.ne[1])*b.nb[1] + channel*b.nb[2]
-: y + slot*b.nb[1] + channel*b.nb[2] + sample*b.nb[3];
-float sum = 0.0f;
-if (!skip) {
-for (int64_t k = threadIdx.x; k < a.ne[0]; k += blockDim.x) {
-sum += iq2_kt_value(xr, k, a.ne[0]) * *(const float *)(yr + k*b.nb[0]);
-}
-}
-sums[threadIdx.x] = sum;
-__syncthreads();
-for (int n = 128; n > 0; n /= 2) {
-if (threadIdx.x < n) {
-sums[threadIdx.x] += sums[threadIdx.x+n];
-}
-__syncthreads();
-}
-if (threadIdx.x == 0) {
-*(float *)(dst + row*d.nb[0] + slot*d.nb[1] + channel*d.nb[2] + sample*d.nb[3]) = sums[0];
-}
-__syncthreads();
-}
-}
-
-void ggml_cuda_mul_mat_iq2_kt(ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
-const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
-GGML_ASSERT(src0->ne[0]%256 == 0 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
-iq2_kt_shape a{}, b{}, d{};
-for (int i = 0; i < 4; ++i) {
-a.ne[i] = src0->ne[i]; a.nb[i] = src0->nb[i];
-b.ne[i] = src1->ne[i]; b.nb[i] = src1->nb[i];
-d.ne[i] = dst->ne[i]; d.nb[i] = dst->nb[i];
-}
-const dim3 grid(dst->ne[0],dst->ne[1],std::min<int64_t>(dst->ne[2]*dst->ne[3],65535));
-mul_mat_iq2_kt_kernel<<<grid,256,0,ctx.stream()>>>((const char *)src0->data,
-(const char *)src1->data,ids ? (const char *)ids->data : nullptr,(char *)dst->data,
-a,b,d,ids ? ids->nb[1] : 0);
-}
-
-struct iq3_kt_shape {
-int64_t ne[4];
-size_t  nb[4];
-};
-
-static __global__ void mul_mat_iq3_kt_kernel(const char * x, const char * y, const char * ids, char * dst,
-iq3_kt_shape a, iq3_kt_shape b, iq3_kt_shape d, size_t ids_stride) {
-__shared__ float sums[256];
-const int64_t row  = blockIdx.x;
-const int64_t slot = blockIdx.y;
-for (int64_t z = blockIdx.z; z < d.ne[2]*d.ne[3]; z += gridDim.z) {
-const int64_t channel = z % d.ne[2];
-const int64_t sample  = z / d.ne[2];
-const int32_t id = ids ? *(const int32_t *)(ids + channel*ids_stride + slot*sizeof(int32_t)) : 0;
-const bool    skip   = ids && id < 0;
-const int64_t expert = ids ? int64_t(skip ? 0 : id) : channel/(d.ne[2]/a.ne[2]);
-const char * xr = x + row*a.nb[1] + expert*a.nb[2] + (sample/(d.ne[3]/a.ne[3]))*a.nb[3];
-const char * yr = ids ? y + (slot % b.ne[1])*b.nb[1] + channel*b.nb[2]
-: y + slot*b.nb[1] + channel*b.nb[2] + sample*b.nb[3];
-float sum = 0.0f;
-if (!skip) {
-for (int64_t k = threadIdx.x; k < a.ne[0]; k += blockDim.x) {
-sum += iq3_kt_value(xr, k, a.ne[0]) * *(const float *)(yr + k*b.nb[0]);
-}
-}
-sums[threadIdx.x] = sum;
-__syncthreads();
-for (int n = 128; n > 0; n /= 2) {
-if (threadIdx.x < n) {
-sums[threadIdx.x] += sums[threadIdx.x+n];
-}
-__syncthreads();
-}
-if (threadIdx.x == 0) {
-*(float *)(dst + row*d.nb[0] + slot*d.nb[1] + channel*d.nb[2] + sample*d.nb[3]) = sums[0];
-}
-__syncthreads();
-}
-}
-
-void ggml_cuda_mul_mat_iq3_kt(ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
-const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
-GGML_ASSERT(src0->ne[0]%256 == 0 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
-iq3_kt_shape a{}, b{}, d{};
-for (int i = 0; i < 4; ++i) {
-a.ne[i] = src0->ne[i]; a.nb[i] = src0->nb[i];
-b.ne[i] = src1->ne[i]; b.nb[i] = src1->nb[i];
-d.ne[i] = dst->ne[i]; d.nb[i] = dst->nb[i];
-}
-const dim3 grid(dst->ne[0],dst->ne[1],std::min<int64_t>(dst->ne[2]*dst->ne[3],65535));
-mul_mat_iq3_kt_kernel<<<grid,256,0,ctx.stream()>>>((const char *)src0->data,
-(const char *)src1->data,ids ? (const char *)ids->data : nullptr,(char *)dst->data,
-a,b,d,ids ? ids->nb[1] : 0);
-}
-
-struct iq2_ks_shape {
-    int64_t ne[4];
-    size_t nb[4];
-};
-
-struct iq4_kt_shape {
-int64_t ne[4];
-size_t  nb[4];
-};
-
-static __global__ void mul_mat_iq4_kt_kernel(const char * x, const char * y, const char * ids, char * dst,
-iq4_kt_shape a, iq4_kt_shape b, iq4_kt_shape d, size_t ids_stride) {
-__shared__ float sums[256];
-const int64_t row  = blockIdx.x;
-const int64_t slot = blockIdx.y;
-for (int64_t z = blockIdx.z; z < d.ne[2]*d.ne[3]; z += gridDim.z) {
-const int64_t channel = z % d.ne[2];
-const int64_t sample  = z / d.ne[2];
-const int32_t id = ids ? *(const int32_t *)(ids + channel*ids_stride + slot*sizeof(int32_t)) : 0;
-const bool    skip   = ids && id < 0;
-const int64_t expert = ids ? int64_t(skip ? 0 : id) : channel/(d.ne[2]/a.ne[2]);
-const char * xr = x + row*a.nb[1] + expert*a.nb[2] + (sample/(d.ne[3]/a.ne[3]))*a.nb[3];
-const char * yr = ids ? y + (slot % b.ne[1])*b.nb[1] + channel*b.nb[2]
-: y + slot*b.nb[1] + channel*b.nb[2] + sample*b.nb[3];
-float sum = 0.0f;
-if (!skip) {
-for (int64_t k = threadIdx.x; k < a.ne[0]; k += blockDim.x) {
-sum += iq4_kt_value(xr, k, a.ne[0]) * *(const float *)(yr + k*b.nb[0]);
-}
-}
-sums[threadIdx.x] = sum;
-__syncthreads();
-for (int n = 128; n > 0; n /= 2) {
-if (threadIdx.x < n) {
-sums[threadIdx.x] += sums[threadIdx.x+n];
-}
-__syncthreads();
-}
-if (threadIdx.x == 0) {
-*(float *)(dst + row*d.nb[0] + slot*d.nb[1] + channel*d.nb[2] + sample*d.nb[3]) = sums[0];
-}
-__syncthreads();
-}
-}
-
-void ggml_cuda_mul_mat_iq4_kt(ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
-const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
-GGML_ASSERT(src0->ne[0]%256 == 0 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
-iq4_kt_shape a{}, b{}, d{};
-for (int i = 0; i < 4; ++i) {
-a.ne[i] = src0->ne[i]; a.nb[i] = src0->nb[i];
-b.ne[i] = src1->ne[i]; b.nb[i] = src1->nb[i];
-d.ne[i] = dst->ne[i]; d.nb[i] = dst->nb[i];
-}
-const dim3 grid(dst->ne[0],dst->ne[1],std::min<int64_t>(dst->ne[2]*dst->ne[3],65535));
-mul_mat_iq4_kt_kernel<<<grid,256,0,ctx.stream()>>>((const char *)src0->data,
-(const char *)src1->data,ids ? (const char *)ids->data : nullptr,(char *)dst->data,
-a,b,d,ids ? ids->nb[1] : 0);
-}
-
-struct iq2_kl_shape {
-int64_t ne[4];
-size_t  nb[4];
-};
-
-static __global__ void mul_mat_iq2_kl_kernel(const char * x, const char * y, const char * ids, char * dst,
-iq2_kl_shape a, iq2_kl_shape b, iq2_kl_shape d, size_t ids_stride) {
-__shared__ float sums[256];
-const int64_t row  = blockIdx.x;
-const int64_t slot = blockIdx.y;
-for (int64_t z = blockIdx.z; z < d.ne[2]*d.ne[3]; z += gridDim.z) {
-const int64_t channel = z % d.ne[2];
-const int64_t sample  = z / d.ne[2];
-const int32_t id = ids ? *(const int32_t *)(ids + channel*ids_stride + slot*sizeof(int32_t)) : 0;
-const bool    skip   = ids && id < 0;
-const int64_t expert = ids ? int64_t(skip ? 0 : id) : channel/(d.ne[2]/a.ne[2]);
-const char * xr = x + row*a.nb[1] + expert*a.nb[2] + (sample/(d.ne[3]/a.ne[3]))*a.nb[3];
-const char * yr = ids ? y + (slot % b.ne[1])*b.nb[1] + channel*b.nb[2]
-: y + slot*b.nb[1] + channel*b.nb[2] + sample*b.nb[3];
-float sum = 0.0f;
-if (!skip) {
-for (int64_t k = threadIdx.x; k < a.ne[0]; k += blockDim.x) {
-sum += iq2_kl_value(xr, k) * *(const float *)(yr + k*b.nb[0]);
-}
-}
-sums[threadIdx.x] = sum;
-__syncthreads();
-for (int n = 128; n > 0; n /= 2) {
-if (threadIdx.x < n) {
-sums[threadIdx.x] += sums[threadIdx.x+n];
-}
-__syncthreads();
-}
-if (threadIdx.x == 0) {
-*(float *)(dst + row*d.nb[0] + slot*d.nb[1] + channel*d.nb[2] + sample*d.nb[3]) = sums[0];
-}
-__syncthreads();
-}
-}
-
-void ggml_cuda_mul_mat_iq2_kl(ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
-const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
-GGML_ASSERT(src0->ne[0]%256 == 0 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
-iq2_kl_shape a{}, b{}, d{};
-for (int i = 0; i < 4; ++i) {
-a.ne[i] = src0->ne[i]; a.nb[i] = src0->nb[i];
-b.ne[i] = src1->ne[i]; b.nb[i] = src1->nb[i];
-d.ne[i] = dst->ne[i]; d.nb[i] = dst->nb[i];
-}
-const dim3 grid(dst->ne[0],dst->ne[1],std::min<int64_t>(dst->ne[2]*dst->ne[3],65535));
-mul_mat_iq2_kl_kernel<<<grid,256,0,ctx.stream()>>>((const char *)src0->data,
-(const char *)src1->data,ids ? (const char *)ids->data : nullptr,(char *)dst->data,
-a,b,d,ids ? ids->nb[1] : 0);
-}
-
-struct iq1_bn_shape {
-int64_t ne[4];
-size_t  nb[4];
-};
-
-static __global__ void mul_mat_iq1_bn_kernel(const char * x, const char * y, const char * ids, char * dst,
-iq1_bn_shape a, iq1_bn_shape b, iq1_bn_shape d, size_t ids_stride) {
-__shared__ float sums[256];
-const int64_t row  = blockIdx.x;
-const int64_t slot = blockIdx.y;
-for (int64_t z = blockIdx.z; z < d.ne[2]*d.ne[3]; z += gridDim.z) {
-const int64_t channel = z % d.ne[2];
-const int64_t sample  = z / d.ne[2];
-const int32_t id = ids ? *(const int32_t *)(ids + channel*ids_stride + slot*sizeof(int32_t)) : 0;
-const bool    skip   = ids && id < 0;
-const int64_t expert = ids ? int64_t(skip ? 0 : id) : channel/(d.ne[2]/a.ne[2]);
-const char * xr = x + row*a.nb[1] + expert*a.nb[2] + (sample/(d.ne[3]/a.ne[3]))*a.nb[3];
-const char * yr = ids ? y + (slot % b.ne[1])*b.nb[1] + channel*b.nb[2]
-: y + slot*b.nb[1] + channel*b.nb[2] + sample*b.nb[3];
-float sum = 0.0f;
-if (!skip) {
-for (int64_t k = threadIdx.x; k < a.ne[0]; k += blockDim.x) {
-sum += iq1_bn_value(xr, k) * *(const float *)(yr + k*b.nb[0]);
-}
-}
-sums[threadIdx.x] = sum;
-__syncthreads();
-for (int n = 128; n > 0; n /= 2) {
-if (threadIdx.x < n) {
-sums[threadIdx.x] += sums[threadIdx.x+n];
-}
-__syncthreads();
-}
-if (threadIdx.x == 0) {
-*(float *)(dst + row*d.nb[0] + slot*d.nb[1] + channel*d.nb[2] + sample*d.nb[3]) = sums[0];
-}
-__syncthreads();
-}
-}
-
-void ggml_cuda_mul_mat_iq1_bn(ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
-const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
-GGML_ASSERT(src0->ne[0] > 0 && src0->ne[0]%QK_IQ1BN == 0 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
-iq1_bn_shape a{}, b{}, d{};
-for (int i = 0; i < 4; ++i) {
-a.ne[i] = src0->ne[i]; a.nb[i] = src0->nb[i];
-b.ne[i] = src1->ne[i]; b.nb[i] = src1->nb[i];
-d.ne[i] = dst->ne[i]; d.nb[i] = dst->nb[i];
-}
-const dim3 grid(dst->ne[0],dst->ne[1],std::min<int64_t>(dst->ne[2]*dst->ne[3],65535));
-mul_mat_iq1_bn_kernel<<<grid,256,0,ctx.stream()>>>((const char *)src0->data,
-(const char *)src1->data,ids ? (const char *)ids->data : nullptr,(char *)dst->data,
-a,b,d,ids ? ids->nb[1] : 0);
-}
-
-struct iq2_bn_shape {
-int64_t ne[4];
-size_t  nb[4];
-};
-
-static __global__ void mul_mat_iq2_bn_kernel(const char * x, const char * y, const char * ids, char * dst,
-iq2_bn_shape a, iq2_bn_shape b, iq2_bn_shape d, size_t ids_stride) {
-__shared__ float sums[256];
-const int64_t row  = blockIdx.x;
-const int64_t slot = blockIdx.y;
-for (int64_t z = blockIdx.z; z < d.ne[2]*d.ne[3]; z += gridDim.z) {
-const int64_t channel = z % d.ne[2];
-const int64_t sample  = z / d.ne[2];
-const int32_t id = ids ? *(const int32_t *)(ids + channel*ids_stride + slot*sizeof(int32_t)) : 0;
-const bool    skip   = ids && id < 0;
-const int64_t expert = ids ? int64_t(skip ? 0 : id) : channel/(d.ne[2]/a.ne[2]);
-const char * xr = x + row*a.nb[1] + expert*a.nb[2] + (sample/(d.ne[3]/a.ne[3]))*a.nb[3];
-const char * yr = ids ? y + (slot % b.ne[1])*b.nb[1] + channel*b.nb[2]
-: y + slot*b.nb[1] + channel*b.nb[2] + sample*b.nb[3];
-float sum = 0.0f;
-if (!skip) {
-for (int64_t k = threadIdx.x; k < a.ne[0]; k += blockDim.x) {
-sum += iq2_bn_value(xr, k) * *(const float *)(yr + k*b.nb[0]);
-}
-}
-sums[threadIdx.x] = sum;
-__syncthreads();
-for (int n = 128; n > 0; n /= 2) {
-if (threadIdx.x < n) {
-sums[threadIdx.x] += sums[threadIdx.x+n];
-}
-__syncthreads();
-}
-if (threadIdx.x == 0) {
-*(float *)(dst + row*d.nb[0] + slot*d.nb[1] + channel*d.nb[2] + sample*d.nb[3]) = sums[0];
-}
-__syncthreads();
-}
-}
-
-void ggml_cuda_mul_mat_iq2_bn(ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
-const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
-GGML_ASSERT(src0->ne[0] > 0 && src0->ne[0]%QK_IQ2BN == 0 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
-iq2_bn_shape a{}, b{}, d{};
-for (int i = 0; i < 4; ++i) {
-a.ne[i] = src0->ne[i]; a.nb[i] = src0->nb[i];
-b.ne[i] = src1->ne[i]; b.nb[i] = src1->nb[i];
-d.ne[i] = dst->ne[i]; d.nb[i] = dst->nb[i];
-}
-const dim3 grid(dst->ne[0],dst->ne[1],std::min<int64_t>(dst->ne[2]*dst->ne[3],65535));
-mul_mat_iq2_bn_kernel<<<grid,256,0,ctx.stream()>>>((const char *)src0->data,
-(const char *)src1->data,ids ? (const char *)ids->data : nullptr,(char *)dst->data,
-a,b,d,ids ? ids->nb[1] : 0);
-}
-
-struct q6_0_shape {
-int64_t ne[4];
-size_t  nb[4];
-};
-
-static __global__ void mul_mat_q6_0_kernel(const char * x, const char * y, const char * ids, char * dst,
-q6_0_shape a, q6_0_shape b, q6_0_shape d, size_t ids_stride) {
-__shared__ float sums[256];
-const int64_t row  = blockIdx.x;
-const int64_t slot = blockIdx.y;
-for (int64_t z = blockIdx.z; z < d.ne[2]*d.ne[3]; z += gridDim.z) {
-const int64_t channel = z % d.ne[2];
-const int64_t sample  = z / d.ne[2];
-const int32_t id = ids ? *(const int32_t *)(ids + channel*ids_stride + slot*sizeof(int32_t)) : 0;
-const bool    skip   = ids && id < 0;
-const int64_t expert = ids ? int64_t(skip ? 0 : id) : channel/(d.ne[2]/a.ne[2]);
-const char * xr = x + row*a.nb[1] + expert*a.nb[2] + (sample/(d.ne[3]/a.ne[3]))*a.nb[3];
-const char * yr = ids ? y + (slot % b.ne[1])*b.nb[1] + channel*b.nb[2]
-: y + slot*b.nb[1] + channel*b.nb[2] + sample*b.nb[3];
-float sum = 0.0f;
-if (!skip) {
-for (int64_t k = threadIdx.x; k < a.ne[0]; k += blockDim.x) {
-sum += q6_0_value(xr, k) * *(const float *)(yr + k*b.nb[0]);
-}
-}
-sums[threadIdx.x] = sum;
-__syncthreads();
-for (int n = 128; n > 0; n /= 2) {
-if (threadIdx.x < n) {
-sums[threadIdx.x] += sums[threadIdx.x+n];
-}
-__syncthreads();
-}
-if (threadIdx.x == 0) {
-*(float *)(dst + row*d.nb[0] + slot*d.nb[1] + channel*d.nb[2] + sample*d.nb[3]) = sums[0];
-}
-__syncthreads();
-}
-}
-
-void ggml_cuda_mul_mat_q6_0(ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
-const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
-GGML_ASSERT(src0->ne[0] > 0 && src0->ne[0]%QK6_0 == 0 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
-q6_0_shape a{}, b{}, d{};
-for (int i = 0; i < 4; ++i) {
-a.ne[i] = src0->ne[i]; a.nb[i] = src0->nb[i];
-b.ne[i] = src1->ne[i]; b.nb[i] = src1->nb[i];
-d.ne[i] = dst->ne[i]; d.nb[i] = dst->nb[i];
-}
-const dim3 grid(dst->ne[0],dst->ne[1],std::min<int64_t>(dst->ne[2]*dst->ne[3],65535));
-mul_mat_q6_0_kernel<<<grid,256,0,ctx.stream()>>>((const char *)src0->data,
-(const char *)src1->data,ids ? (const char *)ids->data : nullptr,(char *)dst->data,
-a,b,d,ids ? ids->nb[1] : 0);
-}
-
-struct pq2_0_shape {
-int64_t ne[4];
-size_t  nb[4];
-};
-
-static __global__ void mul_mat_pq2_0_kernel(const char * x, const char * y, const char * ids, char * dst,
-pq2_0_shape a, pq2_0_shape b, pq2_0_shape d, size_t ids_stride) {
-__shared__ float sums[256];
-const int64_t row  = blockIdx.x;
-const int64_t slot = blockIdx.y;
-for (int64_t z = blockIdx.z; z < d.ne[2]*d.ne[3]; z += gridDim.z) {
-const int64_t channel = z % d.ne[2];
-const int64_t sample  = z / d.ne[2];
-const int32_t id = ids ? *(const int32_t *)(ids + channel*ids_stride + slot*sizeof(int32_t)) : 0;
-const bool    skip   = ids && id < 0;
-const int64_t expert = ids ? int64_t(skip ? 0 : id) : channel/(d.ne[2]/a.ne[2]);
-const char * xr = x + row*a.nb[1] + expert*a.nb[2] + (sample/(d.ne[3]/a.ne[3]))*a.nb[3];
-const char * yr = ids ? y + (slot % b.ne[1])*b.nb[1] + channel*b.nb[2]
-: y + slot*b.nb[1] + channel*b.nb[2] + sample*b.nb[3];
-float sum = 0.0f;
-if (!skip) {
-for (int64_t k = threadIdx.x; k < a.ne[0]; k += blockDim.x) {
-sum += pq2_0_value(xr, k) * *(const float *)(yr + k*b.nb[0]);
-}
-}
-sums[threadIdx.x] = sum;
-__syncthreads();
-for (int n = 128; n > 0; n /= 2) {
-if (threadIdx.x < n) {
-sums[threadIdx.x] += sums[threadIdx.x+n];
-}
-__syncthreads();
-}
-if (threadIdx.x == 0) {
-*(float *)(dst + row*d.nb[0] + slot*d.nb[1] + channel*d.nb[2] + sample*d.nb[3]) = sums[0];
-}
-__syncthreads();
-}
-}
-
-void ggml_cuda_mul_mat_pq2_0(ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
-const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
-GGML_ASSERT(src0->ne[0] > 0 && src0->ne[0]%QK_PQ2_0 == 0 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
-pq2_0_shape a{}, b{}, d{};
-for (int i = 0; i < 4; ++i) {
-a.ne[i] = src0->ne[i]; a.nb[i] = src0->nb[i];
-b.ne[i] = src1->ne[i]; b.nb[i] = src1->nb[i];
-d.ne[i] = dst->ne[i]; d.nb[i] = dst->nb[i];
-}
-const dim3 grid(dst->ne[0],dst->ne[1],std::min<int64_t>(dst->ne[2]*dst->ne[3],65535));
-mul_mat_pq2_0_kernel<<<grid,256,0,ctx.stream()>>>((const char *)src0->data,
-(const char *)src1->data,ids ? (const char *)ids->data : nullptr,(char *)dst->data,
-a,b,d,ids ? ids->nb[1] : 0);
-}
-
-struct ptq1_0_shape {
-int64_t ne[4];
-size_t  nb[4];
-};
-
-static __global__ void mul_mat_ptq1_0_kernel(const char * x, const char * y, const char * ids, char * dst,
-ptq1_0_shape a, ptq1_0_shape b, ptq1_0_shape d, size_t ids_stride) {
-__shared__ float sums[256];
-const int64_t row  = blockIdx.x;
-const int64_t slot = blockIdx.y;
-for (int64_t z = blockIdx.z; z < d.ne[2]*d.ne[3]; z += gridDim.z) {
-const int64_t channel = z % d.ne[2];
-const int64_t sample  = z / d.ne[2];
-const int32_t id = ids ? *(const int32_t *)(ids + channel*ids_stride + slot*sizeof(int32_t)) : 0;
-const bool    skip   = ids && id < 0;
-const int64_t expert = ids ? int64_t(skip ? 0 : id) : channel/(d.ne[2]/a.ne[2]);
-const char * xr = x + row*a.nb[1] + expert*a.nb[2] + (sample/(d.ne[3]/a.ne[3]))*a.nb[3];
-const char * yr = ids ? y + (slot % b.ne[1])*b.nb[1] + channel*b.nb[2]
-: y + slot*b.nb[1] + channel*b.nb[2] + sample*b.nb[3];
-float sum = 0.0f;
-if (!skip) {
-for (int64_t k = threadIdx.x; k < a.ne[0]; k += blockDim.x) {
-sum += ptq1_0_value(xr, k) * *(const float *)(yr + k*b.nb[0]);
-}
-}
-sums[threadIdx.x] = sum;
-__syncthreads();
-for (int n = 128; n > 0; n /= 2) {
-if (threadIdx.x < n) {
-sums[threadIdx.x] += sums[threadIdx.x+n];
-}
-__syncthreads();
-}
-if (threadIdx.x == 0) {
-*(float *)(dst + row*d.nb[0] + slot*d.nb[1] + channel*d.nb[2] + sample*d.nb[3]) = sums[0];
-}
-__syncthreads();
-}
-}
-
-void ggml_cuda_mul_mat_ptq1_0(ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
-const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
-GGML_ASSERT(src0->ne[0] > 0 && src0->ne[0]%QK_PTQ1_0 == 0 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
-ptq1_0_shape a{}, b{}, d{};
-for (int i = 0; i < 4; ++i) {
-a.ne[i] = src0->ne[i]; a.nb[i] = src0->nb[i];
-b.ne[i] = src1->ne[i]; b.nb[i] = src1->nb[i];
-d.ne[i] = dst->ne[i]; d.nb[i] = dst->nb[i];
-}
-const dim3 grid(dst->ne[0],dst->ne[1],std::min<int64_t>(dst->ne[2]*dst->ne[3],65535));
-mul_mat_ptq1_0_kernel<<<grid,256,0,ctx.stream()>>>((const char *)src0->data,
-(const char *)src1->data,ids ? (const char *)ids->data : nullptr,(char *)dst->data,
-a,b,d,ids ? ids->nb[1] : 0);
-}
-
-struct tqk6_shape {
-int64_t ne[4];
-size_t  nb[4];
-};
-
-static __global__ void mul_mat_tqk6_kernel(const char * x, const char * y, const char * ids, char * dst,
-tqk6_shape a, tqk6_shape b, tqk6_shape d, size_t ids_stride) {
-__shared__ float sums[256];
-const int64_t row  = blockIdx.x;
-const int64_t slot = blockIdx.y;
-for (int64_t z = blockIdx.z; z < d.ne[2]*d.ne[3]; z += gridDim.z) {
-const int64_t channel = z % d.ne[2];
-const int64_t sample  = z / d.ne[2];
-const int32_t id = ids ? *(const int32_t *)(ids + channel*ids_stride + slot*sizeof(int32_t)) : 0;
-const bool    skip   = ids && id < 0;
-const int64_t expert = ids ? int64_t(skip ? 0 : id) : channel/(d.ne[2]/a.ne[2]);
-const char * xr = x + row*a.nb[1] + expert*a.nb[2] + (sample/(d.ne[3]/a.ne[3]))*a.nb[3];
-const char * yr = ids ? y + (slot % b.ne[1])*b.nb[1] + channel*b.nb[2]
-: y + slot*b.nb[1] + channel*b.nb[2] + sample*b.nb[3];
-float sum = 0.0f;
-if (!skip) {
-for (int64_t k = threadIdx.x; k < a.ne[0]; k += blockDim.x) {
-sum += tqk6_value(xr, k) * *(const float *)(yr + k*b.nb[0]);
-}
-}
-sums[threadIdx.x] = sum;
-__syncthreads();
-for (int n = 128; n > 0; n /= 2) {
-if (threadIdx.x < n) {
-sums[threadIdx.x] += sums[threadIdx.x+n];
-}
-__syncthreads();
-}
-if (threadIdx.x == 0) {
-*(float *)(dst + row*d.nb[0] + slot*d.nb[1] + channel*d.nb[2] + sample*d.nb[3]) = sums[0];
-}
-__syncthreads();
-}
-}
-
-void ggml_cuda_mul_mat_tqk6(ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
-const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
-GGML_ASSERT(src0->ne[0] > 0 && src0->ne[0]%QK_TQK == 0 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
-tqk6_shape a{}, b{}, d{};
-for (int i = 0; i < 4; ++i) {
-a.ne[i] = src0->ne[i]; a.nb[i] = src0->nb[i];
-b.ne[i] = src1->ne[i]; b.nb[i] = src1->nb[i];
-d.ne[i] = dst->ne[i]; d.nb[i] = dst->nb[i];
-}
-const dim3 grid(dst->ne[0],dst->ne[1],std::min<int64_t>(dst->ne[2]*dst->ne[3],65535));
-mul_mat_tqk6_kernel<<<grid,256,0,ctx.stream()>>>((const char *)src0->data,
-(const char *)src1->data,ids ? (const char *)ids->data : nullptr,(char *)dst->data,
-a,b,d,ids ? ids->nb[1] : 0);
-}
-
-struct tqk7_shape {
-int64_t ne[4];
-size_t  nb[4];
-};
-
-static __global__ void mul_mat_tqk7_kernel(const char * x, const char * y, const char * ids, char * dst,
-tqk7_shape a, tqk7_shape b, tqk7_shape d, size_t ids_stride) {
-__shared__ float sums[256];
-const int64_t row  = blockIdx.x;
-const int64_t slot = blockIdx.y;
-for (int64_t z = blockIdx.z; z < d.ne[2]*d.ne[3]; z += gridDim.z) {
-const int64_t channel = z % d.ne[2];
-const int64_t sample  = z / d.ne[2];
-const int32_t id = ids ? *(const int32_t *)(ids + channel*ids_stride + slot*sizeof(int32_t)) : 0;
-const bool    skip   = ids && id < 0;
-const int64_t expert = ids ? int64_t(skip ? 0 : id) : channel/(d.ne[2]/a.ne[2]);
-const char * xr = x + row*a.nb[1] + expert*a.nb[2] + (sample/(d.ne[3]/a.ne[3]))*a.nb[3];
-const char * yr = ids ? y + (slot % b.ne[1])*b.nb[1] + channel*b.nb[2]
-: y + slot*b.nb[1] + channel*b.nb[2] + sample*b.nb[3];
-float sum = 0.0f;
-if (!skip) {
-for (int64_t k = threadIdx.x; k < a.ne[0]; k += blockDim.x) {
-sum += tqk7_value(xr, k) * *(const float *)(yr + k*b.nb[0]);
-}
-}
-sums[threadIdx.x] = sum;
-__syncthreads();
-for (int n = 128; n > 0; n /= 2) {
-if (threadIdx.x < n) {
-sums[threadIdx.x] += sums[threadIdx.x+n];
-}
-__syncthreads();
-}
-if (threadIdx.x == 0) {
-*(float *)(dst + row*d.nb[0] + slot*d.nb[1] + channel*d.nb[2] + sample*d.nb[3]) = sums[0];
-}
-__syncthreads();
-}
-}
-
-void ggml_cuda_mul_mat_tqk7(ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
-const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
-GGML_ASSERT(src0->ne[0] > 0 && src0->ne[0]%QK_TQK == 0 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
-tqk7_shape a{}, b{}, d{};
-for (int i = 0; i < 4; ++i) {
-a.ne[i] = src0->ne[i]; a.nb[i] = src0->nb[i];
-b.ne[i] = src1->ne[i]; b.nb[i] = src1->nb[i];
-d.ne[i] = dst->ne[i]; d.nb[i] = dst->nb[i];
-}
-const dim3 grid(dst->ne[0],dst->ne[1],std::min<int64_t>(dst->ne[2]*dst->ne[3],65535));
-mul_mat_tqk7_kernel<<<grid,256,0,ctx.stream()>>>((const char *)src0->data,
-(const char *)src1->data,ids ? (const char *)ids->data : nullptr,(char *)dst->data,
-a,b,d,ids ? ids->nb[1] : 0);
-}
-
-struct tq2_t_shape {
-int64_t ne[4];
-size_t  nb[4];
-};
-
-static __global__ void mul_mat_tq2_t_kernel(const char * x, const char * y, const char * ids, char * dst,
-tq2_t_shape a, tq2_t_shape b, tq2_t_shape d, size_t ids_stride) {
-__shared__ float sums[256];
-const int64_t row  = blockIdx.x;
-const int64_t slot = blockIdx.y;
-for (int64_t z = blockIdx.z; z < d.ne[2]*d.ne[3]; z += gridDim.z) {
-const int64_t channel = z % d.ne[2];
-const int64_t sample  = z / d.ne[2];
-const int32_t id = ids ? *(const int32_t *)(ids + channel*ids_stride + slot*sizeof(int32_t)) : 0;
-const bool    skip   = ids && id < 0;
-const int64_t expert = ids ? int64_t(skip ? 0 : id) : channel/(d.ne[2]/a.ne[2]);
-const char * xr = x + row*a.nb[1] + expert*a.nb[2] + (sample/(d.ne[3]/a.ne[3]))*a.nb[3];
-const char * yr = ids ? y + (slot % b.ne[1])*b.nb[1] + channel*b.nb[2]
-: y + slot*b.nb[1] + channel*b.nb[2] + sample*b.nb[3];
-float sum = 0.0f;
-if (!skip) {
-for (int64_t k = threadIdx.x; k < a.ne[0]; k += blockDim.x) {
-sum += tq2_t_value(xr, k) * *(const float *)(yr + k*b.nb[0]);
-}
-}
-sums[threadIdx.x] = sum;
-__syncthreads();
-for (int n = 128; n > 0; n /= 2) {
-if (threadIdx.x < n) {
-sums[threadIdx.x] += sums[threadIdx.x+n];
-}
-__syncthreads();
-}
-if (threadIdx.x == 0) {
-*(float *)(dst + row*d.nb[0] + slot*d.nb[1] + channel*d.nb[2] + sample*d.nb[3]) = sums[0];
-}
-__syncthreads();
-}
-}
-
-void ggml_cuda_mul_mat_tq2_t(ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
-const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
-GGML_ASSERT(src0->ne[0] > 0 && src0->ne[0]%QK_TQ2_T == 0 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
-tq2_t_shape a{}, b{}, d{};
-for (int i = 0; i < 4; ++i) {
-a.ne[i] = src0->ne[i]; a.nb[i] = src0->nb[i];
-b.ne[i] = src1->ne[i]; b.nb[i] = src1->nb[i];
-d.ne[i] = dst->ne[i]; d.nb[i] = dst->nb[i];
-}
-const dim3 grid(dst->ne[0],dst->ne[1],std::min<int64_t>(dst->ne[2]*dst->ne[3],65535));
-mul_mat_tq2_t_kernel<<<grid,256,0,ctx.stream()>>>((const char *)src0->data,
-(const char *)src1->data,ids ? (const char *)ids->data : nullptr,(char *)dst->data,
-a,b,d,ids ? ids->nb[1] : 0);
-}
-
-static __global__ void mul_mat_iq2_ks_kernel(const char * x, const char * y, const char * ids, char * dst,
-        iq2_ks_shape a, iq2_ks_shape b, iq2_ks_shape d, size_t ids_stride) {
-    __shared__ float sums[256];
-    const int64_t row = blockIdx.x;
-    const int64_t col = blockIdx.y;
-    for (int64_t z = blockIdx.z; z < d.ne[2]*d.ne[3]; z += gridDim.z) {
-        const int64_t channel = z % d.ne[2];
-        const int64_t sample = z / d.ne[2];
-        const int64_t expert = ids ? *(const int32_t *)(ids + channel*ids_stride + col*sizeof(int32_t)) :
-            channel / (d.ne[2]/a.ne[2]);
-        const char * xr = x + row*a.nb[1] + expert*a.nb[2] + sample/(d.ne[3]/a.ne[3])*a.nb[3];
-        const char * yr = ids ? y + (col%b.ne[1])*b.nb[1] + channel*b.nb[2] :
-            y + col*b.nb[1] + channel*b.nb[2] + sample*b.nb[3];
-        float sum = 0.0f;
-        for (int64_t k = threadIdx.x; k < a.ne[0]; k += blockDim.x) {
-            sum += iq2_ks_value(xr, k) * *(const float *)(yr + k*b.nb[0]);
-        }
-        sums[threadIdx.x] = sum;
-        __syncthreads();
-        for (int n = 128; n > 0; n /= 2) {
-            if (threadIdx.x < n) {
-                sums[threadIdx.x] += sums[threadIdx.x+n];
-            }
-            __syncthreads();
-        }
-        if (threadIdx.x == 0) {
-            *(float *)(dst + row*d.nb[0] + col*d.nb[1] + channel*d.nb[2] + sample*d.nb[3]) = sums[0];
-        }
-        __syncthreads();
-    }
-}
-
-void ggml_cuda_mul_mat_iq2_ks(ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
-        const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
+    GGML_ASSERT(src0->ne[0] > 0 && src0->ne[0] % ggml_blck_size(src0->type) == 0);
     GGML_ASSERT(src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
-    iq2_ks_shape a{}, b{}, d{};
+    custom_scalar_shape a{}, b{}, d{};
     for (int i = 0; i < 4; ++i) {
         a.ne[i] = src0->ne[i]; a.nb[i] = src0->nb[i];
         b.ne[i] = src1->ne[i]; b.nb[i] = src1->nb[i];
-        d.ne[i] = dst->ne[i]; d.nb[i] = dst->nb[i];
+        d.ne[i] = dst->ne[i];  d.nb[i] = dst->nb[i];
     }
     const dim3 grid(dst->ne[0], dst->ne[1], std::min<int64_t>(dst->ne[2]*dst->ne[3], 65535));
-    mul_mat_iq2_ks_kernel<<<grid, 256, 0, ctx.stream()>>>((const char *)src0->data,
-        (const char *)src1->data, ids ? (const char *)ids->data : nullptr, (char *)dst->data,
+    mul_mat_custom_scalar_kernel<ValueFn><<<grid, 256, 0, ctx.stream()>>>(
+        (const char *) src0->data, (const char *) src1->data,
+        ids ? (const char *) ids->data : nullptr, (char *) dst->data,
         a, b, d, ids ? ids->nb[1] : 0);
 }
 
+#define DEFINE_SCALAR_VAL_2(NAME, FN) \
+    struct NAME { static __device__ __forceinline__ float eval(const void * r, int64_t i, int64_t) { return FN(r, i); } };
+#define DEFINE_SCALAR_VAL_3(NAME, FN) \
+    struct NAME { static __device__ __forceinline__ float eval(const void * r, int64_t i, int64_t w) { return FN(r, i, w); } };
 
-struct iq3_ks_shape {
-int64_t ne[4];
-size_t nb[4];
-};
+DEFINE_SCALAR_VAL_2(val_iq2_ks,  iq2_ks_value)
+DEFINE_SCALAR_VAL_2(val_iq3_ks,  iq3_ks_value)
+DEFINE_SCALAR_VAL_2(val_iq4_ks,  iq4_ks_value)
+DEFINE_SCALAR_VAL_2(val_iq4_kss, iq4_kss_value)
+DEFINE_SCALAR_VAL_2(val_iq5_ks,  iq5_ks_value)
+DEFINE_SCALAR_VAL_3(val_iq1_kt,  iq1_kt_value)
+DEFINE_SCALAR_VAL_3(val_iq2_kt,  iq2_kt_value)
+DEFINE_SCALAR_VAL_3(val_iq3_kt,  iq3_kt_value)
+DEFINE_SCALAR_VAL_3(val_iq4_kt,  iq4_kt_value)
+DEFINE_SCALAR_VAL_2(val_iq2_kl,  iq2_kl_value)
+DEFINE_SCALAR_VAL_2(val_iq1_bn,  iq1_bn_value)
+DEFINE_SCALAR_VAL_2(val_iq2_bn,  iq2_bn_value)
+DEFINE_SCALAR_VAL_2(val_q6_0,    q6_0_value)
+DEFINE_SCALAR_VAL_2(val_pq2_0,   pq2_0_value)
+DEFINE_SCALAR_VAL_2(val_ptq1_0,  ptq1_0_value)
+DEFINE_SCALAR_VAL_2(val_tqk6,    tqk6_value)
+DEFINE_SCALAR_VAL_2(val_tqk7,    tqk7_value)
+DEFINE_SCALAR_VAL_2(val_tq2_t,   tq2_t_value)
 
-static __global__ void mul_mat_iq3_ks_kernel(const char * x, const char * y, const char * ids, char * dst,
-iq3_ks_shape a, iq3_ks_shape b, iq3_ks_shape d, size_t ids_stride) {
-__shared__ float sums[256];
-const int64_t row = blockIdx.x;
-const int64_t col = blockIdx.y;
-for (int64_t z = blockIdx.z; z < d.ne[2]*d.ne[3]; z += gridDim.z) {
-const int64_t channel = z % d.ne[2];
-const int64_t sample = z / d.ne[2];
-const int64_t expert = ids ? *(const int32_t *)(ids + channel*ids_stride + col*sizeof(int32_t)) :
-channel / (d.ne[2]/a.ne[2]);
-const char * xr = x + row*a.nb[1] + expert*a.nb[2] + sample/(d.ne[3]/a.ne[3])*a.nb[3];
-const char * yr = ids ? y + (col%b.ne[1])*b.nb[1] + channel*b.nb[2] :
-y + col*b.nb[1] + channel*b.nb[2] + sample*b.nb[3];
-float sum = 0.0f;
-for (int64_t k = threadIdx.x; k < a.ne[0]; k += blockDim.x) {
-sum += iq3_ks_value(xr, k) * *(const float *)(yr + k*b.nb[0]);
-}
-sums[threadIdx.x] = sum;
-__syncthreads();
-for (int n = 128; n > 0; n /= 2) {
-if (threadIdx.x < n) {
-sums[threadIdx.x] += sums[threadIdx.x+n];
-}
-__syncthreads();
-}
-if (threadIdx.x == 0) {
-*(float *)(dst + row*d.nb[0] + col*d.nb[1] + channel*d.nb[2] + sample*d.nb[3]) = sums[0];
-}
-__syncthreads();
-}
-}
+#undef DEFINE_SCALAR_VAL_2
+#undef DEFINE_SCALAR_VAL_3
 
-void ggml_cuda_mul_mat_iq3_ks(ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
-const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
-GGML_ASSERT(src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
-iq3_ks_shape a{}, b{}, d{};
-for (int i = 0; i < 4; ++i) {
-a.ne[i] = src0->ne[i]; a.nb[i] = src0->nb[i];
-b.ne[i] = src1->ne[i]; b.nb[i] = src1->nb[i];
-d.ne[i] = dst->ne[i]; d.nb[i] = dst->nb[i];
-}
-const dim3 grid(dst->ne[0], dst->ne[1], std::min<int64_t>(dst->ne[2]*dst->ne[3], 65535));
-mul_mat_iq3_ks_kernel<<<grid, 256, 0, ctx.stream()>>>((const char *)src0->data,
-(const char *)src1->data, ids ? (const char *)ids->data : nullptr, (char *)dst->data,
-a, b, d, ids ? ids->nb[1] : 0);
-}
-
-struct iq4_ks_shape {
-int64_t ne[4];
-size_t nb[4];
-};
-
-static __device__ __forceinline__ float iq4_ks_value(const char * row, int64_t i) {
-const int8_t values[32] = {
--127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113,
--123, -100, -79, -61, -45, -31, -18, -6, 5, 17, 29, 42, 57, 73, 93, 117,
-};
-const uint32_t dbits = uint32_t((uint8_t) row[0]) | (uint32_t((uint8_t) row[1]) << 8) |
-uint32_t((uint8_t) row[2]) << 16 | uint32_t((uint8_t) row[3]) << 24;
-const int64_t ib = i / QK_K;
-const int e = i % QK_K;
-const int g = e / 32;
-const int j = e % 16;
-const char * block = row + sizeof(float) + ib*sizeof(block_iq4_ks);
-const uint8_t scale = ((const uint8_t *) block)[g];
-const uint8_t q = ((const uint8_t *) block)[8 + 16*g + j];
-const float dl = __uint_as_float(dbits) * (int(scale & 254) - 127);
-return dl * values[((scale & 1) << 4) + (e % 32 < 16 ? (q & 15) : (q >> 4))];
-}
-
-static __global__ void mul_mat_iq4_ks_kernel(const char * x, const char * y, const char * ids, char * dst,
-iq4_ks_shape a, iq4_ks_shape b, iq4_ks_shape d, size_t ids_stride) {
-__shared__ float sums[256];
-const int64_t row = blockIdx.x;
-const int64_t col = blockIdx.y;
-for (int64_t z = blockIdx.z; z < d.ne[2]*d.ne[3]; z += gridDim.z) {
-const int64_t channel = z % d.ne[2];
-const int64_t sample = z / d.ne[2];
-const int64_t expert = ids ? *(const int32_t *)(ids + channel*ids_stride + col*sizeof(int32_t)) :
-channel / (d.ne[2]/a.ne[2]);
-const char * xr = x + row*a.nb[1] + expert*a.nb[2] + sample/(d.ne[3]/a.ne[3])*a.nb[3];
-const char * yr = ids ? y + (col%b.ne[1])*b.nb[1] + channel*b.nb[2] :
-y + col*b.nb[1] + channel*b.nb[2] + sample*b.nb[3];
-float sum = 0.0f;
-for (int64_t k = threadIdx.x; k < a.ne[0]; k += blockDim.x) {
-sum += iq4_ks_value(xr, k) * *(const float *)(yr + k*b.nb[0]);
-}
-sums[threadIdx.x] = sum;
-__syncthreads();
-for (int n = 128; n > 0; n /= 2) {
-if (threadIdx.x < n) {
-sums[threadIdx.x] += sums[threadIdx.x+n];
-}
-__syncthreads();
-}
-if (threadIdx.x == 0) {
-*(float *)(dst + row*d.nb[0] + col*d.nb[1] + channel*d.nb[2] + sample*d.nb[3]) = sums[0];
-}
-__syncthreads();
-}
-}
-
-void ggml_cuda_mul_mat_iq4_ks(ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
-const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
-GGML_ASSERT(src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
-iq4_ks_shape a{}, b{}, d{};
-for (int i = 0; i < 4; ++i) {
-a.ne[i] = src0->ne[i]; a.nb[i] = src0->nb[i];
-b.ne[i] = src1->ne[i]; b.nb[i] = src1->nb[i];
-d.ne[i] = dst->ne[i]; d.nb[i] = dst->nb[i];
-}
-const dim3 grid(dst->ne[0], dst->ne[1], std::min<int64_t>(dst->ne[2]*dst->ne[3], 65535));
-mul_mat_iq4_ks_kernel<<<grid, 256, 0, ctx.stream()>>>((const char *)src0->data,
-(const char *)src1->data, ids ? (const char *)ids->data : nullptr, (char *)dst->data,
-a, b, d, ids ? ids->nb[1] : 0);
-}
-
-struct iq4_kss_shape {
-int64_t ne[4];
-size_t nb[4];
-};
-
-static __device__ __forceinline__ float iq4_kss_value(const char * row, int64_t i) {
-const int8_t values[32] = {
--127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113,
--123, -100, -79, -61, -45, -31, -18, -6, 5, 17, 29, 42, 57, 73, 93, 117,
-};
-const uint8_t * bytes = (const uint8_t *) row;
-float d;
-memcpy(&d, row, sizeof(d));
-const int64_t ib = i / QK_K;
-const int e = i % QK_K;
-const int g = e / 32;
-const int j = e % 16;
-const uint8_t * group = bytes + 4 + 128*ib + 16*g; // 4 + 128*N/256 row layout
-int ls = 0;
-for (int r = 0; r < 8; ++r) {
-const uint16_t ur = uint16_t(group[2*r]) | (uint16_t(group[2*r + 1]) << 8);
-ls |= (ur & 1) << r;
-}
-const int lane = j/2;
-const uint16_t u = uint16_t(group[2*lane]) | (uint16_t(group[2*lane + 1]) << 8);
-const uint16_t aux = (u & 65534) ^ ((u & 65534) >> 1);
-const uint8_t qbyte = (aux >> (8*(j % 2))) & 255;
-const int q = e % 32 < 16 ? (qbyte & 15) : (qbyte >> 4);
-return d * ((ls & 254) - 127) * values[((ls & 1) << 4) + q];
-}
-
-static __global__ void mul_mat_iq4_kss_kernel(const char * x, const char * y, const char * ids, char * dst,
-iq4_kss_shape a, iq4_kss_shape b, iq4_kss_shape d, size_t ids_stride) {
-__shared__ float sums[256];
-const int64_t row = blockIdx.x;
-const int64_t col = blockIdx.y;
-for (int64_t z = blockIdx.z; z < d.ne[2]*d.ne[3]; z += gridDim.z) {
-const int64_t channel = z % d.ne[2];
-const int64_t sample = z / d.ne[2];
-const int64_t expert = ids ? *(const int32_t *)(ids + channel*ids_stride + col*sizeof(int32_t)) :
-channel / (d.ne[2]/a.ne[2]);
-const char * xr = x + row*a.nb[1] + expert*a.nb[2] + sample/(d.ne[3]/a.ne[3])*a.nb[3];
-const char * yr = ids ? y + (col%b.ne[1])*b.nb[1] + channel*b.nb[2] :
-y + col*b.nb[1] + channel*b.nb[2] + sample*b.nb[3];
-float sum = 0.0f;
-for (int64_t k = threadIdx.x; k < a.ne[0]; k += blockDim.x) {
-sum += iq4_kss_value(xr, k) * *(const float *)(yr + k*b.nb[0]);
-}
-sums[threadIdx.x] = sum;
-__syncthreads();
-for (int n = 128; n > 0; n /= 2) {
-if (threadIdx.x < n) {
-sums[threadIdx.x] += sums[threadIdx.x+n];
-}
-__syncthreads();
-}
-if (threadIdx.x == 0) {
-*(float *)(dst + row*d.nb[0] + col*d.nb[1] + channel*d.nb[2] + sample*d.nb[3]) = sums[0];
-}
-__syncthreads();
-}
-}
-
-void ggml_cuda_mul_mat_iq4_kss(ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
-const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
-GGML_ASSERT(src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
-iq4_kss_shape a{}, b{}, d{};
-for (int i = 0; i < 4; ++i) {
-a.ne[i] = src0->ne[i]; a.nb[i] = src0->nb[i];
-b.ne[i] = src1->ne[i]; b.nb[i] = src1->nb[i];
-d.ne[i] = dst->ne[i]; d.nb[i] = dst->nb[i];
-}
-const dim3 grid(dst->ne[0], dst->ne[1], std::min<int64_t>(dst->ne[2]*dst->ne[3], 65535));
-mul_mat_iq4_kss_kernel<<<grid, 256, 0, ctx.stream()>>>((const char *)src0->data,
-(const char *)src1->data, ids ? (const char *)ids->data : nullptr, (char *)dst->data,
-a, b, d, ids ? ids->nb[1] : 0);
-}
-
-struct iq5_ks_shape {
-int64_t ne[4];
-size_t nb[4];
-};
-
-static __device__ __forceinline__ float iq5_ks_value(const char * row, int64_t i) {
-const int8_t values[64] = {
--126, -114, -103, -92, -83, -74, -65, -57, -50, -43, -36, -30, -24, -18, -12, -6,
--1, 5, 11, 17, 23, 29, 36, 43, 51, 59, 68, 77, 87, 97, 109, 121,
--124, -112, -101, -90, -81, -72, -63, -55, -48, -41, -34, -28, -22, -16, -10, -4,
-1, 7, 13, 19, 25, 31, 38, 45, 53, 61, 70, 79, 89, 99, 111, 123,
-};
-float d;
-memcpy(&d, row, sizeof(d));
-const int64_t ib = i / QK_K;
-const int e = i % QK_K;
-const int g = e / 64;
-const int h = (e / 32) % 2;
-const int j = e % 32;
-const uint8_t * block = (const uint8_t *) (row + 4 + 168*ib);
-const uint8_t scale = block[2*g + h];
-const uint8_t * qs = block + 8;
-const uint8_t * qh = block + 136;
-const int code = ((qs[32*g + j] >> (4*h)) & 15) | (((qh[j] >> (2*g + h)) & 1) << 4);
-return d * ((int)(scale & 254) - 127) * values[((scale & 1) << 5) + code];
-}
-
-static __global__ void mul_mat_iq5_ks_kernel(const char * x, const char * y, const char * ids, char * dst,
-iq5_ks_shape a, iq5_ks_shape b, iq5_ks_shape d, size_t ids_stride) {
-__shared__ float sums[256];
-const int64_t row = blockIdx.x;
-const int64_t col = blockIdx.y;
-for (int64_t z = blockIdx.z; z < d.ne[2]*d.ne[3]; z += gridDim.z) {
-const int64_t channel = z % d.ne[2];
-const int64_t sample = z / d.ne[2];
-const int64_t expert = ids ? *(const int32_t *)(ids + channel*ids_stride + col*sizeof(int32_t)) :
-channel / (d.ne[2]/a.ne[2]);
-const char * xr = x + row*a.nb[1] + expert*a.nb[2] + sample/(d.ne[3]/a.ne[3])*a.nb[3];
-const char * yr = ids ? y + (col%b.ne[1])*b.nb[1] + channel*b.nb[2] :
-y + col*b.nb[1] + channel*b.nb[2] + sample*b.nb[3];
-float sum = 0.0f;
-for (int64_t k = threadIdx.x; k < a.ne[0]; k += blockDim.x) {
-sum += iq5_ks_value(xr, k) * *(const float *)(yr + k*b.nb[0]);
-}
-sums[threadIdx.x] = sum;
-__syncthreads();
-for (int n = 128; n > 0; n /= 2) {
-if (threadIdx.x < n) {
-sums[threadIdx.x] += sums[threadIdx.x+n];
-}
-__syncthreads();
-}
-if (threadIdx.x == 0) {
-*(float *)(dst + row*d.nb[0] + col*d.nb[1] + channel*d.nb[2] + sample*d.nb[3]) = sums[0];
-}
-__syncthreads();
-}
-}
-
-void ggml_cuda_mul_mat_iq5_ks(ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
-const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
-GGML_ASSERT(src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
-iq5_ks_shape a{}, b{}, d{};
-for (int i = 0; i < 4; ++i) {
-a.ne[i] = src0->ne[i]; a.nb[i] = src0->nb[i];
-b.ne[i] = src1->ne[i]; b.nb[i] = src1->nb[i];
-d.ne[i] = dst->ne[i]; d.nb[i] = dst->nb[i];
-}
-const dim3 grid(dst->ne[0], dst->ne[1], std::min<int64_t>(dst->ne[2]*dst->ne[3], 65535));
-mul_mat_iq5_ks_kernel<<<grid, 256, 0, ctx.stream()>>>((const char *)src0->data,
-(const char *)src1->data, ids ? (const char *)ids->data : nullptr, (char *)dst->data,
-a, b, d, ids ? ids->nb[1] : 0);
+void ggml_cuda_mul_mat_custom_scalar(
+        ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
+        const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
+    switch (src0->type) {
+        case GGML_TYPE_IQ2_KS:  launch_mul_mat_custom_scalar<val_iq2_ks> (ctx, src0, src1, ids, dst); break;
+        case GGML_TYPE_IQ3_KS:  launch_mul_mat_custom_scalar<val_iq3_ks> (ctx, src0, src1, ids, dst); break;
+        case GGML_TYPE_IQ4_KS:  launch_mul_mat_custom_scalar<val_iq4_ks> (ctx, src0, src1, ids, dst); break;
+        case GGML_TYPE_IQ4_KSS: launch_mul_mat_custom_scalar<val_iq4_kss>(ctx, src0, src1, ids, dst); break;
+        case GGML_TYPE_IQ5_KS:  launch_mul_mat_custom_scalar<val_iq5_ks> (ctx, src0, src1, ids, dst); break;
+        case GGML_TYPE_IQ1_KT:  launch_mul_mat_custom_scalar<val_iq1_kt> (ctx, src0, src1, ids, dst); break;
+        case GGML_TYPE_IQ2_KT:  launch_mul_mat_custom_scalar<val_iq2_kt> (ctx, src0, src1, ids, dst); break;
+        case GGML_TYPE_IQ3_KT:  launch_mul_mat_custom_scalar<val_iq3_kt> (ctx, src0, src1, ids, dst); break;
+        case GGML_TYPE_IQ4_KT:  launch_mul_mat_custom_scalar<val_iq4_kt> (ctx, src0, src1, ids, dst); break;
+        case GGML_TYPE_IQ2_KL:  launch_mul_mat_custom_scalar<val_iq2_kl> (ctx, src0, src1, ids, dst); break;
+        case GGML_TYPE_IQ1_BN:  launch_mul_mat_custom_scalar<val_iq1_bn> (ctx, src0, src1, ids, dst); break;
+        case GGML_TYPE_IQ2_BN:  launch_mul_mat_custom_scalar<val_iq2_bn> (ctx, src0, src1, ids, dst); break;
+        case GGML_TYPE_Q6_0:    launch_mul_mat_custom_scalar<val_q6_0>   (ctx, src0, src1, ids, dst); break;
+        case GGML_TYPE_PQ2_0:   launch_mul_mat_custom_scalar<val_pq2_0>  (ctx, src0, src1, ids, dst); break;
+        case GGML_TYPE_PTQ1_0:  launch_mul_mat_custom_scalar<val_ptq1_0> (ctx, src0, src1, ids, dst); break;
+        case GGML_TYPE_TQK6:    launch_mul_mat_custom_scalar<val_tqk6>   (ctx, src0, src1, ids, dst); break;
+        case GGML_TYPE_TQK7:    launch_mul_mat_custom_scalar<val_tqk7>   (ctx, src0, src1, ids, dst); break;
+        case GGML_TYPE_TQ2_T:   launch_mul_mat_custom_scalar<val_tq2_t>  (ctx, src0, src1, ids, dst); break;
+        default:
+            GGML_ABORT("%s: unsupported type %s\n", __func__, ggml_type_name(src0->type));
+    }
 }
 
 #include "unary.cuh"

@@ -7588,6 +7588,30 @@ class GGMLQuantizationType(IntEnum):
     Q1_0    = 41
     Q2_0    = 42
     F8_E4M3 = 43
+    # af-engn ported quantization wire IDs (ggml/src/gguf.cpp)
+    IQ4_K   = 1024
+    IQ2_K   = 1025
+    IQ3_K   = 1026
+    IQ5_K   = 1027
+    IQ6_K   = 1028
+    IQ2_KS  = 1029
+    IQ3_KS  = 1030
+    IQ4_KS  = 1031
+    IQ4_KSS = 1032
+    IQ5_KS  = 1033
+    IQ1_KT  = 1034
+    IQ2_KT  = 1035
+    IQ3_KT  = 1036
+    IQ4_KT  = 1037
+    IQ2_KL  = 1038
+    IQ1_BN  = 1039
+    IQ2_BN  = 1040
+    Q6_0    = 1041
+    PQ2_0   = 1042
+    PTQ1_0  = 1043
+    TQK6    = 1044
+    TQK7    = 1045
+    TQ2_T   = 1046
 
 
 class ExpertGatingFuncType(IntEnum):
@@ -7645,6 +7669,30 @@ class LlamaFileType(IntEnum):
     MOSTLY_Q1_0          = 40  # except 1d tensors
     MOSTLY_Q2_0          = 41  # except 1d tensors
     MOSTLY_F8_E4M3       = 42  # except 1d tensors
+    # af-engn ported file types (include/llama.h)
+    MOSTLY_Q6_0          = 127
+    MOSTLY_IQ1_BN        = 128
+    MOSTLY_IQ2_BN        = 129
+    MOSTLY_IQ2_K         = 138
+    MOSTLY_IQ3_K         = 139
+    MOSTLY_IQ4_K         = 140
+    MOSTLY_IQ5_K         = 141
+    MOSTLY_IQ6_K         = 142
+    MOSTLY_IQ3_KT        = 143
+    MOSTLY_IQ4_KT        = 144
+    MOSTLY_IQ4_KS        = 145
+    MOSTLY_IQ2_KL        = 146
+    MOSTLY_IQ2_KS        = 147
+    MOSTLY_IQ4_KSS       = 148
+    MOSTLY_IQ2_KT        = 151
+    MOSTLY_IQ5_KS        = 152
+    MOSTLY_IQ3_KS        = 154
+    MOSTLY_IQ1_KT        = 156
+    MOSTLY_PQ2_0         = 157
+    MOSTLY_PTQ1_0        = 158
+    MOSTLY_TQK6          = 163
+    MOSTLY_TQK7          = 164
+    MOSTLY_TQ2_T         = 165
 
     GUESSED              = 1024  # not specified in the model file
 
@@ -7840,6 +7888,45 @@ GGML_QUANT_SIZES: dict[GGMLQuantizationType, tuple[int, int]] = {
     GGMLQuantizationType.Q1_0:    (128, 2 + 16),
     GGMLQuantizationType.Q2_0:    (64, 2 + 16),
     GGMLQuantizationType.F8_E4M3: (1, 1),
+    # af-engn ported types
+    GGMLQuantizationType.IQ4_K:   (256, 2 + 2 + QK_K // 2 + 3 * QK_K // 64),
+    GGMLQuantizationType.IQ2_K:   (256, 2 + 2 + QK_K // 32 + QK_K // 4),
+    GGMLQuantizationType.IQ3_K:   (256, 2 + 2 + 2 + QK_K // 32 + QK_K // 4 + QK_K // 8),
+    GGMLQuantizationType.IQ5_K:   (256, 2 + 2 + QK_K // 64 + QK_K // 32 + QK_K // 2 + QK_K // 8),
+    GGMLQuantizationType.IQ6_K:   (256, 2 + 2 + QK_K // 16 + QK_K // 2 + QK_K // 4),
+    GGMLQuantizationType.IQ2_KS:  (256, 2 + QK_K // 64 + QK_K // 4),
+    GGMLQuantizationType.IQ3_KS:  (256, 2 + QK_K // 64 + QK_K // 4 + QK_K // 8),
+    GGMLQuantizationType.IQ4_KS:  (256, 136),
+    GGMLQuantizationType.IQ4_KSS: (256, 128),
+    GGMLQuantizationType.IQ5_KS:  (256, 168),
+    GGMLQuantizationType.IQ1_KT:  (256, 56),
+    GGMLQuantizationType.IQ2_KT:  (256, 68),
+    GGMLQuantizationType.IQ3_KT:  (256, QK_K // 4 + QK_K // 8 + QK_K // 64),
+    GGMLQuantizationType.IQ4_KT:  (256, QK_K // 2),
+    GGMLQuantizationType.IQ2_KL:  (256, 2 + QK_K // 64 + QK_K // 4 + QK_K // 16),
+    GGMLQuantizationType.IQ1_BN:  (64, 13),
+    GGMLQuantizationType.IQ2_BN:  (64, 16),
+    GGMLQuantizationType.Q6_0:    (32, 2 + 16 + 8),
+    GGMLQuantizationType.PQ2_0:   (128, 2 + 32),
+    GGMLQuantizationType.PTQ1_0:  (128, 2 + 2 + 24),
+    GGMLQuantizationType.TQK6:    (128, 2 + 24),
+    GGMLQuantizationType.TQK7:    (128, 2 + 28),
+    GGMLQuantizationType.TQ2_T:   (128, 34),
+}
+
+GGML_ROW_META_SIZES: dict[GGMLQuantizationType, int] = {
+    GGMLQuantizationType.IQ2_KS:  2,
+    GGMLQuantizationType.IQ3_KS:  2,
+    GGMLQuantizationType.IQ4_KS:  4,
+    GGMLQuantizationType.IQ4_KSS: 4,
+    GGMLQuantizationType.IQ5_KS:  4,
+    GGMLQuantizationType.IQ1_KT:  4,
+    GGMLQuantizationType.IQ2_KT:  4,
+    GGMLQuantizationType.IQ3_KT:  4,
+    GGMLQuantizationType.IQ4_KT:  4,
+    GGMLQuantizationType.IQ2_KL:  2,
+    GGMLQuantizationType.IQ1_BN:  2,
+    GGMLQuantizationType.IQ2_BN:  4,
 }
 
 

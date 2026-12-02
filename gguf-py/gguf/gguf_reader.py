@@ -13,7 +13,7 @@ from typing import Any, Literal, NamedTuple, TypeVar, Union
 import numpy as np
 import numpy.typing as npt
 
-from .quants import quant_shape_to_byte_shape
+from .quants import quant_row_size, quant_shape_to_byte_shape
 
 if __name__ == "__main__":
     from pathlib import Path
@@ -357,8 +357,8 @@ class GGUFReader:
             for dim in dims.tolist():
                 n_elems *= int(dim)
             np_dims = tuple(reversed(dims.tolist()))
-            block_size, type_size = GGML_QUANT_SIZES[ggml_type]
-            n_bytes = n_elems * type_size // block_size
+            ne0 = int(dims[0]) if len(dims) > 0 else 0
+            n_bytes = quant_row_size(ne0, ggml_type) * (n_elems // ne0) if n_elems > 0 else 0
             data_offs = start_offs + int(offset_tensor[0])
             if data_offs + n_bytes > self.data.nbytes:
                 raise ValueError(f'Tensor {tensor_name} data exceeds file size {self.data.nbytes}')

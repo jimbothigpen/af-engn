@@ -5,17 +5,41 @@ from math import log2, ceil
 
 from numpy.typing import DTypeLike
 
-from .constants import GGML_QUANT_SIZES, GGMLQuantizationType, QK_K
+from .constants import GGML_QUANT_SIZES, GGML_ROW_META_SIZES, GGMLQuantizationType, QK_K
 from .lazy import LazyNumpyTensor
 
 import numpy as np
 
 
-def quant_shape_to_byte_shape(shape: Sequence[int], quant_type: GGMLQuantizationType) -> tuple[int, ...]:
+def quant_row_size(ne0: int, quant_type: GGMLQuantizationType) -> int:
     block_size, type_size = GGML_QUANT_SIZES[quant_type]
-    if shape[-1] % block_size != 0:
-        raise ValueError(f"Quantized tensor row size ({shape[-1]}) is not a multiple of {quant_type.name} block size ({block_size})")
-    return (*shape[:-1], shape[-1] // block_size * type_size)
+    row_meta = GGML_ROW_META_SIZES.get(quant_type, 0)
+    if quant_type in (
+        GGMLQuantizationType.IQ1_KT,
+        GGMLQuantizationType.IQ2_KT,
+        GGMLQuantizationType.IQ3_KT,
+        GGMLQuantizationType.IQ4_KT,
+    ):
+        if ne0 % 32 != 0:
+            raise ValueError(f"Quantized tensor row size ({ne0}) is not a multiple of {quant_type.name} row block size (32)")
+        nt = (ne0 % QK_K) // 32
+        if quant_type == GGMLQuantizationType.IQ1_KT:
+            tail = 8 + 4 * nt + min(4 * nt, 16) if nt > 0 else 0
+        elif quant_type == GGMLQuantizationType.IQ2_KT:
+            tail = 4 + 8 * nt if nt > 0 else 0
+        elif quant_type == GGMLQuantizationType.IQ3_KT:
+            tail = (nt + 1) // 2 + 12 * nt if nt > 0 else 0
+        else:
+            tail = 16 * nt if nt > 0 else 0
+        raw = row_meta + type_size * (ne0 // QK_K) + tail
+        return (raw + 3) & ~3
+    if ne0 % block_size != 0:
+        raise ValueError(f"Quantized tensor row size ({ne0}) is not a multiple of {quant_type.name} block size ({block_size})")
+    return row_meta + (ne0 // block_size) * type_size
+
+
+def quant_shape_to_byte_shape(shape: Sequence[int], quant_type: GGMLQuantizationType) -> tuple[int, ...]:
+    return (*shape[:-1], quant_row_size(int(shape[-1]), quant_type))
 
 
 def quant_shape_from_byte_shape(shape: Sequence[int], quant_type: GGMLQuantizationType) -> tuple[int, ...]:

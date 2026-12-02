@@ -2,8 +2,8 @@
 #include "dequantize.cuh"
 #include "convert.cuh"
 
-template<typename dst_t>
-static __global__ void k_get_rows_iq1_kt(
+template<typename dst_t, typename ValueFn>
+static __global__ void k_get_rows_custom_scalar(
         const void * src0, const int32_t * src1, dst_t * dst,
         int64_t width, int64_t ne11, uint3 ne12_fdv,
         size_t s1, size_t s2, size_t s3,
@@ -13,235 +13,50 @@ static __global__ void k_get_rows_iq1_kt(
     for (int64_t z = blockIdx.z; z < ne11*(int64_t)ne12_fdv.z; z += gridDim.z) {
         const uint2 dm = fast_div_modulo((uint32_t)z, ne12_fdv);
         const int64_t i10 = blockIdx.x;
-        const int32_t row = src1[i10*s10+dm.x*s11+dm.y*s12];
-        const void * xr = (const char *)src0+row*nb01+dm.x*nb02+dm.y*nb03;
-        dst_t * yr = dst+i10*s1+dm.x*s2+dm.y*s3;
-        for (int64_t i = blockIdx.y*blockDim.x+threadIdx.x; i < width; i += gridDim.y*blockDim.x) {
-            yr[i] = ggml_cuda_cast<dst_t>(iq1_kt_value(xr,i,width));
+        const int32_t row = src1[i10*s10 + dm.x*s11 + dm.y*s12];
+        const void * xr = (const char *)src0 + row*nb01 + dm.x*nb02 + dm.y*nb03;
+        dst_t * yr = dst + i10*s1 + dm.x*s2 + dm.y*s3;
+        for (int64_t i = blockIdx.y*blockDim.x + threadIdx.x; i < width; i += gridDim.y*blockDim.x) {
+            yr[i] = ggml_cuda_cast<dst_t>(ValueFn::eval(xr, i, width));
         }
     }
 }
 
-template<typename dst_t>
-static __global__ void k_get_rows_iq2_kt(
-const void * src0, const int32_t * src1, dst_t * dst,
-int64_t width, int64_t ne11, uint3 ne12_fdv,
-size_t s1, size_t s2, size_t s3,
-size_t nb01, size_t nb02, size_t nb03,
-size_t s10, size_t s11, size_t s12) {
-ggml_cuda_pdl_sync();
-for (int64_t z = blockIdx.z; z < ne11*(int64_t)ne12_fdv.z; z += gridDim.z) {
-const uint2 dm = fast_div_modulo((uint32_t)z, ne12_fdv);
-const int64_t i10 = blockIdx.x;
-const int32_t row = src1[i10*s10+dm.x*s11+dm.y*s12];
-const void * xr = (const char *)src0+row*nb01+dm.x*nb02+dm.y*nb03;
-dst_t * yr = dst+i10*s1+dm.x*s2+dm.y*s3;
-for (int64_t i = blockIdx.y*blockDim.x+threadIdx.x; i < width; i += gridDim.y*blockDim.x) {
-yr[i] = ggml_cuda_cast<dst_t>(iq2_kt_value(xr,i,width));
-}
-}
+template<typename dst_t, typename ValueFn>
+static void launch_get_rows_custom_scalar(
+        const void * src0_d, const int32_t * src1_d, dst_t * dst_d,
+        int64_t ne00, int64_t row_blck, size_t nb01, size_t nb02, size_t nb03,
+        int64_t ne10, int64_t ne11, int64_t ne12, size_t nb10, size_t nb11, size_t nb12,
+        size_t nb1, size_t nb2, size_t nb3, cudaStream_t stream) {
+    GGML_ASSERT(ne00 > 0 && ne00 % row_blck == 0 && ne12 > 0);
+    GGML_ASSERT(ne11 <= std::numeric_limits<uint32_t>::max() / ne12);
+    const dim3 grid(ne10, MIN((ne00 + 255) / 256, UINT16_MAX), MIN(ne11*ne12, UINT16_MAX));
+    k_get_rows_custom_scalar<dst_t, ValueFn><<<grid, 256, 0, stream>>>(
+        src0_d, src1_d, dst_d, ne00, ne11, init_fastdiv_values(ne12),
+        nb1/sizeof(dst_t), nb2/sizeof(dst_t), nb3/sizeof(dst_t),
+        nb01, nb02, nb03, nb10/sizeof(int32_t), nb11/sizeof(int32_t), nb12/sizeof(int32_t));
 }
 
-template<typename dst_t>
-static __global__ void k_get_rows_iq3_kt(
-const void * src0, const int32_t * src1, dst_t * dst,
-int64_t width, int64_t ne11, uint3 ne12_fdv,
-size_t s1, size_t s2, size_t s3,
-size_t nb01, size_t nb02, size_t nb03,
-size_t s10, size_t s11, size_t s12) {
-ggml_cuda_pdl_sync();
-for (int64_t z = blockIdx.z; z < ne11*(int64_t)ne12_fdv.z; z += gridDim.z) {
-const uint2 dm = fast_div_modulo((uint32_t)z, ne12_fdv);
-const int64_t i10 = blockIdx.x;
-const int32_t row = src1[i10*s10+dm.x*s11+dm.y*s12];
-const void * xr = (const char *)src0+row*nb01+dm.x*nb02+dm.y*nb03;
-dst_t * yr = dst+i10*s1+dm.x*s2+dm.y*s3;
-for (int64_t i = blockIdx.y*blockDim.x+threadIdx.x; i < width; i += gridDim.y*blockDim.x) {
-yr[i] = ggml_cuda_cast<dst_t>(iq3_kt_value(xr,i,width));
-}
-}
-}
+#define DEFINE_GR_VAL_2(NAME, FN) \
+    struct NAME { static __device__ __forceinline__ float eval(const void * r, int64_t i, int64_t) { return FN(r, i); } };
+#define DEFINE_GR_VAL_3(NAME, FN) \
+    struct NAME { static __device__ __forceinline__ float eval(const void * r, int64_t i, int64_t w) { return FN(r, i, w); } };
 
-template<typename dst_t>
-static __global__ void k_get_rows_iq4_kt(
-const void * src0, const int32_t * src1, dst_t * dst,
-int64_t width, int64_t ne11, uint3 ne12_fdv,
-size_t s1, size_t s2, size_t s3,
-size_t nb01, size_t nb02, size_t nb03,
-size_t s10, size_t s11, size_t s12) {
-ggml_cuda_pdl_sync();
-for (int64_t z = blockIdx.z; z < ne11*(int64_t)ne12_fdv.z; z += gridDim.z) {
-const uint2 dm = fast_div_modulo((uint32_t)z, ne12_fdv);
-const int64_t i10 = blockIdx.x;
-const int32_t row = src1[i10*s10+dm.x*s11+dm.y*s12];
-const void * xr = (const char *)src0+row*nb01+dm.x*nb02+dm.y*nb03;
-dst_t * yr = dst+i10*s1+dm.x*s2+dm.y*s3;
-for (int64_t i = blockIdx.y*blockDim.x+threadIdx.x; i < width; i += gridDim.y*blockDim.x) {
-yr[i] = ggml_cuda_cast<dst_t>(iq4_kt_value(xr,i,width));
-}
-}
-}
+DEFINE_GR_VAL_3(gr_val_iq1_kt, iq1_kt_value)
+DEFINE_GR_VAL_3(gr_val_iq2_kt, iq2_kt_value)
+DEFINE_GR_VAL_3(gr_val_iq3_kt, iq3_kt_value)
+DEFINE_GR_VAL_3(gr_val_iq4_kt, iq4_kt_value)
+DEFINE_GR_VAL_2(gr_val_iq1_bn, iq1_bn_value)
+DEFINE_GR_VAL_2(gr_val_iq2_bn, iq2_bn_value)
+DEFINE_GR_VAL_2(gr_val_q6_0,   q6_0_value)
+DEFINE_GR_VAL_2(gr_val_pq2_0,  pq2_0_value)
+DEFINE_GR_VAL_2(gr_val_ptq1_0, ptq1_0_value)
+DEFINE_GR_VAL_2(gr_val_tqk6,   tqk6_value)
+DEFINE_GR_VAL_2(gr_val_tqk7,   tqk7_value)
+DEFINE_GR_VAL_2(gr_val_tq2_t,  tq2_t_value)
 
-template<typename dst_t>
-static __global__ void k_get_rows_iq1_bn(
-const void * src0, const int32_t * src1, dst_t * dst,
-int64_t width, int64_t ne11, uint3 ne12_fdv,
-size_t s1, size_t s2, size_t s3,
-size_t nb01, size_t nb02, size_t nb03,
-size_t s10, size_t s11, size_t s12) {
-ggml_cuda_pdl_sync();
-for (int64_t z = blockIdx.z; z < ne11*(int64_t)ne12_fdv.z; z += gridDim.z) {
-const uint2 dm = fast_div_modulo((uint32_t)z, ne12_fdv);
-const int64_t i10 = blockIdx.x;
-const int32_t row = src1[i10*s10+dm.x*s11+dm.y*s12];
-const void * xr = (const char *)src0+row*nb01+dm.x*nb02+dm.y*nb03;
-dst_t * yr = dst+i10*s1+dm.x*s2+dm.y*s3;
-for (int64_t i = blockIdx.y*blockDim.x+threadIdx.x; i < width; i += gridDim.y*blockDim.x) {
-yr[i] = ggml_cuda_cast<dst_t>(iq1_bn_value(xr,i));
-}
-}
-}
-
-template<typename dst_t>
-static __global__ void k_get_rows_iq2_bn(
-const void * src0, const int32_t * src1, dst_t * dst,
-int64_t width, int64_t ne11, uint3 ne12_fdv,
-size_t s1, size_t s2, size_t s3,
-size_t nb01, size_t nb02, size_t nb03,
-size_t s10, size_t s11, size_t s12) {
-ggml_cuda_pdl_sync();
-for (int64_t z = blockIdx.z; z < ne11*(int64_t)ne12_fdv.z; z += gridDim.z) {
-const uint2 dm = fast_div_modulo((uint32_t)z, ne12_fdv);
-const int64_t i10 = blockIdx.x;
-const int32_t row = src1[i10*s10+dm.x*s11+dm.y*s12];
-const void * xr = (const char *)src0+row*nb01+dm.x*nb02+dm.y*nb03;
-dst_t * yr = dst+i10*s1+dm.x*s2+dm.y*s3;
-for (int64_t i = blockIdx.y*blockDim.x+threadIdx.x; i < width; i += gridDim.y*blockDim.x) {
-yr[i] = ggml_cuda_cast<dst_t>(iq2_bn_value(xr,i));
-}
-}
-}
-
-template<typename dst_t>
-static __global__ void k_get_rows_q6_0(
-const void * src0, const int32_t * src1, dst_t * dst,
-int64_t width, int64_t ne11, uint3 ne12_fdv,
-size_t s1, size_t s2, size_t s3,
-size_t nb01, size_t nb02, size_t nb03,
-size_t s10, size_t s11, size_t s12) {
-ggml_cuda_pdl_sync();
-for (int64_t z = blockIdx.z; z < ne11*(int64_t)ne12_fdv.z; z += gridDim.z) {
-const uint2 dm = fast_div_modulo((uint32_t)z, ne12_fdv);
-const int64_t i10 = blockIdx.x;
-const int32_t row = src1[i10*s10+dm.x*s11+dm.y*s12];
-const void * xr = (const char *)src0+row*nb01+dm.x*nb02+dm.y*nb03;
-dst_t * yr = dst+i10*s1+dm.x*s2+dm.y*s3;
-for (int64_t i = blockIdx.y*blockDim.x+threadIdx.x; i < width; i += gridDim.y*blockDim.x) {
-yr[i] = ggml_cuda_cast<dst_t>(q6_0_value(xr,i));
-}
-}
-}
-
-template<typename dst_t>
-static __global__ void k_get_rows_pq2_0(
-const void * src0, const int32_t * src1, dst_t * dst,
-int64_t width, int64_t ne11, uint3 ne12_fdv,
-size_t s1, size_t s2, size_t s3,
-size_t nb01, size_t nb02, size_t nb03,
-size_t s10, size_t s11, size_t s12) {
-ggml_cuda_pdl_sync();
-for (int64_t z = blockIdx.z; z < ne11*(int64_t)ne12_fdv.z; z += gridDim.z) {
-const uint2 dm = fast_div_modulo((uint32_t)z, ne12_fdv);
-const int64_t i10 = blockIdx.x;
-const int32_t row = src1[i10*s10+dm.x*s11+dm.y*s12];
-const void * xr = (const char *)src0+row*nb01+dm.x*nb02+dm.y*nb03;
-dst_t * yr = dst+i10*s1+dm.x*s2+dm.y*s3;
-for (int64_t i = blockIdx.y*blockDim.x+threadIdx.x; i < width; i += gridDim.y*blockDim.x) {
-yr[i] = ggml_cuda_cast<dst_t>(pq2_0_value(xr,i));
-}
-}
-}
-
-template<typename dst_t>
-static __global__ void k_get_rows_ptq1_0(
-const void * src0, const int32_t * src1, dst_t * dst,
-int64_t width, int64_t ne11, uint3 ne12_fdv,
-size_t s1, size_t s2, size_t s3,
-size_t nb01, size_t nb02, size_t nb03,
-size_t s10, size_t s11, size_t s12) {
-ggml_cuda_pdl_sync();
-for (int64_t z = blockIdx.z; z < ne11*(int64_t)ne12_fdv.z; z += gridDim.z) {
-const uint2 dm = fast_div_modulo((uint32_t)z, ne12_fdv);
-const int64_t i10 = blockIdx.x;
-const int32_t row = src1[i10*s10+dm.x*s11+dm.y*s12];
-const void * xr = (const char *)src0+row*nb01+dm.x*nb02+dm.y*nb03;
-dst_t * yr = dst+i10*s1+dm.x*s2+dm.y*s3;
-for (int64_t i = blockIdx.y*blockDim.x+threadIdx.x; i < width; i += gridDim.y*blockDim.x) {
-yr[i] = ggml_cuda_cast<dst_t>(ptq1_0_value(xr,i));
-}
-}
-}
-
-template<typename dst_t>
-static __global__ void k_get_rows_tqk6(
-const void * src0, const int32_t * src1, dst_t * dst,
-int64_t width, int64_t ne11, uint3 ne12_fdv,
-size_t s1, size_t s2, size_t s3,
-size_t nb01, size_t nb02, size_t nb03,
-size_t s10, size_t s11, size_t s12) {
-ggml_cuda_pdl_sync();
-for (int64_t z = blockIdx.z; z < ne11*(int64_t)ne12_fdv.z; z += gridDim.z) {
-const uint2 dm = fast_div_modulo((uint32_t)z, ne12_fdv);
-const int64_t i10 = blockIdx.x;
-const int32_t row = src1[i10*s10+dm.x*s11+dm.y*s12];
-const void * xr = (const char *)src0+row*nb01+dm.x*nb02+dm.y*nb03;
-dst_t * yr = dst+i10*s1+dm.x*s2+dm.y*s3;
-for (int64_t i = blockIdx.y*blockDim.x+threadIdx.x; i < width; i += gridDim.y*blockDim.x) {
-yr[i] = ggml_cuda_cast<dst_t>(tqk6_value(xr,i));
-}
-}
-}
-
-template<typename dst_t>
-static __global__ void k_get_rows_tqk7(
-const void * src0, const int32_t * src1, dst_t * dst,
-int64_t width, int64_t ne11, uint3 ne12_fdv,
-size_t s1, size_t s2, size_t s3,
-size_t nb01, size_t nb02, size_t nb03,
-size_t s10, size_t s11, size_t s12) {
-ggml_cuda_pdl_sync();
-for (int64_t z = blockIdx.z; z < ne11*(int64_t)ne12_fdv.z; z += gridDim.z) {
-const uint2 dm = fast_div_modulo((uint32_t)z, ne12_fdv);
-const int64_t i10 = blockIdx.x;
-const int32_t row = src1[i10*s10+dm.x*s11+dm.y*s12];
-const void * xr = (const char *)src0+row*nb01+dm.x*nb02+dm.y*nb03;
-dst_t * yr = dst+i10*s1+dm.x*s2+dm.y*s3;
-for (int64_t i = blockIdx.y*blockDim.x+threadIdx.x; i < width; i += gridDim.y*blockDim.x) {
-yr[i] = ggml_cuda_cast<dst_t>(tqk7_value(xr,i));
-}
-}
-}
-
-
-template<typename dst_t>
-static __global__ void k_get_rows_tq2_t(
-const void * src0, const int32_t * src1, dst_t * dst,
-int64_t width, int64_t ne11, uint3 ne12_fdv,
-size_t s1, size_t s2, size_t s3,
-size_t nb01, size_t nb02, size_t nb03,
-size_t s10, size_t s11, size_t s12) {
-ggml_cuda_pdl_sync();
-for (int64_t z = blockIdx.z; z < ne11*(int64_t)ne12_fdv.z; z += gridDim.z) {
-const uint2 dm = fast_div_modulo((uint32_t)z, ne12_fdv);
-const int64_t i10 = blockIdx.x;
-const int32_t row = src1[i10*s10+dm.x*s11+dm.y*s12];
-const void * xr = (const char *)src0+row*nb01+dm.x*nb02+dm.y*nb03;
-dst_t * yr = dst+i10*s1+dm.x*s2+dm.y*s3;
-for (int64_t i = blockIdx.y*blockDim.x+threadIdx.x; i < width; i += gridDim.y*blockDim.x) {
-yr[i] = ggml_cuda_cast<dst_t>(tq2_t_value(xr,i));
-}
-}
-}
+#undef DEFINE_GR_VAL_2
+#undef DEFINE_GR_VAL_3
 
 template<int qk, int qr, dequantize_kernel_t dequantize_kernel, typename dst_t>
 static __global__ void k_get_rows(
@@ -654,131 +469,69 @@ static void ggml_cuda_get_rows_switch_src0_type(
                 ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
             break;
         case GGML_TYPE_IQ3_KS:
-get_rows_cuda_kq<32, dst_t, dequantize_iq3_ks<dst_t>>(src0_d, src1_d, dst_d,
-ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
-break;
-case GGML_TYPE_IQ4_KS:
-get_rows_cuda_kq<32, dst_t, dequantize_iq4_ks<dst_t>>(src0_d, src1_d, dst_d,
-ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
-break;
-case GGML_TYPE_IQ5_KS:
-get_rows_cuda_kq<32, dst_t, dequantize_iq5_ks<dst_t>>(src0_d, src1_d, dst_d,
-ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
-break;
-case GGML_TYPE_IQ1_KT: {
-    GGML_ASSERT(ne00 > 0 && ne00%32 == 0 && ne12 > 0);
-    GGML_ASSERT(ne11 <= std::numeric_limits<uint32_t>::max()/ne12);
-    const dim3 grid(ne10, MIN((ne00+255)/256, UINT16_MAX), MIN(ne11*ne12, UINT16_MAX));
-    k_get_rows_iq1_kt<dst_t><<<grid, 256, 0, stream>>>(src0_d, src1_d, dst_d,
-        ne00, ne11, init_fastdiv_values(ne12), nb1/sizeof(dst_t), nb2/sizeof(dst_t), nb3/sizeof(dst_t),
-        nb01, nb02, nb03, nb10/sizeof(int32_t), nb11/sizeof(int32_t), nb12/sizeof(int32_t));
-    break;
-}
-case GGML_TYPE_IQ2_KT: {
-GGML_ASSERT(ne00 > 0 && ne00%32 == 0 && ne12 > 0);
-GGML_ASSERT(ne11 <= std::numeric_limits<uint32_t>::max()/ne12);
-const dim3 grid(ne10, MIN((ne00+255)/256, UINT16_MAX), MIN(ne11*ne12, UINT16_MAX));
-k_get_rows_iq2_kt<dst_t><<<grid, 256, 0, stream>>>(src0_d, src1_d, dst_d,
-ne00, ne11, init_fastdiv_values(ne12), nb1/sizeof(dst_t), nb2/sizeof(dst_t), nb3/sizeof(dst_t),
-nb01, nb02, nb03, nb10/sizeof(int32_t), nb11/sizeof(int32_t), nb12/sizeof(int32_t));
-break;
-}
-case GGML_TYPE_IQ3_KT: {
-GGML_ASSERT(ne00 > 0 && ne00%32 == 0 && ne12 > 0);
-GGML_ASSERT(ne11 <= std::numeric_limits<uint32_t>::max()/ne12);
-const dim3 grid(ne10, MIN((ne00+255)/256, UINT16_MAX), MIN(ne11*ne12, UINT16_MAX));
-k_get_rows_iq3_kt<dst_t><<<grid, 256, 0, stream>>>(src0_d, src1_d, dst_d,
-ne00, ne11, init_fastdiv_values(ne12), nb1/sizeof(dst_t), nb2/sizeof(dst_t), nb3/sizeof(dst_t),
-nb01, nb02, nb03, nb10/sizeof(int32_t), nb11/sizeof(int32_t), nb12/sizeof(int32_t));
-break;
-}
-case GGML_TYPE_IQ4_KT: {
-GGML_ASSERT(ne00 > 0 && ne00%32 == 0 && ne12 > 0);
-GGML_ASSERT(ne11 <= std::numeric_limits<uint32_t>::max()/ne12);
-const dim3 grid(ne10, MIN((ne00+255)/256, UINT16_MAX), MIN(ne11*ne12, UINT16_MAX));
-k_get_rows_iq4_kt<dst_t><<<grid, 256, 0, stream>>>(src0_d, src1_d, dst_d,
-ne00, ne11, init_fastdiv_values(ne12), nb1/sizeof(dst_t), nb2/sizeof(dst_t), nb3/sizeof(dst_t),
-nb01, nb02, nb03, nb10/sizeof(int32_t), nb11/sizeof(int32_t), nb12/sizeof(int32_t));
-break;
-}
-case GGML_TYPE_IQ1_BN: {
-GGML_ASSERT(ne00 > 0 && ne00%QK_IQ1BN == 0 && ne12 > 0);
-GGML_ASSERT(ne11 <= std::numeric_limits<uint32_t>::max()/ne12);
-const dim3 grid(ne10, MIN((ne00+255)/256, UINT16_MAX), MIN(ne11*ne12, UINT16_MAX));
-k_get_rows_iq1_bn<dst_t><<<grid, 256, 0, stream>>>(src0_d, src1_d, dst_d,
-ne00, ne11, init_fastdiv_values(ne12), nb1/sizeof(dst_t), nb2/sizeof(dst_t), nb3/sizeof(dst_t),
-nb01, nb02, nb03, nb10/sizeof(int32_t), nb11/sizeof(int32_t), nb12/sizeof(int32_t));
-break;
-}
-case GGML_TYPE_Q6_0: {
-GGML_ASSERT(ne00 > 0 && ne00%QK6_0 == 0 && ne12 > 0);
-GGML_ASSERT(ne11 <= std::numeric_limits<uint32_t>::max()/ne12);
-const dim3 grid(ne10, MIN((ne00+255)/256, UINT16_MAX), MIN(ne11*ne12, UINT16_MAX));
-k_get_rows_q6_0<dst_t><<<grid, 256, 0, stream>>>(src0_d, src1_d, dst_d,
-ne00, ne11, init_fastdiv_values(ne12), nb1/sizeof(dst_t), nb2/sizeof(dst_t), nb3/sizeof(dst_t),
-nb01, nb02, nb03, nb10/sizeof(int32_t), nb11/sizeof(int32_t), nb12/sizeof(int32_t));
-break;
-}
-case GGML_TYPE_PQ2_0: {
-GGML_ASSERT(ne00 > 0 && ne00%QK_PQ2_0 == 0 && ne12 > 0);
-GGML_ASSERT(ne11 <= std::numeric_limits<uint32_t>::max()/ne12);
-const dim3 grid(ne10, MIN((ne00+255)/256, UINT16_MAX), MIN(ne11*ne12, UINT16_MAX));
-k_get_rows_pq2_0<dst_t><<<grid, 256, 0, stream>>>(src0_d, src1_d, dst_d,
-ne00, ne11, init_fastdiv_values(ne12), nb1/sizeof(dst_t), nb2/sizeof(dst_t), nb3/sizeof(dst_t),
-nb01, nb02, nb03, nb10/sizeof(int32_t), nb11/sizeof(int32_t), nb12/sizeof(int32_t));
-break;
-}
-case GGML_TYPE_PTQ1_0: {
-GGML_ASSERT(ne00 > 0 && ne00%QK_PTQ1_0 == 0 && ne12 > 0);
-GGML_ASSERT(ne11 <= std::numeric_limits<uint32_t>::max()/ne12);
-const dim3 grid(ne10, MIN((ne00+255)/256, UINT16_MAX), MIN(ne11*ne12, UINT16_MAX));
-k_get_rows_ptq1_0<dst_t><<<grid, 256, 0, stream>>>(src0_d, src1_d, dst_d,
-ne00, ne11, init_fastdiv_values(ne12), nb1/sizeof(dst_t), nb2/sizeof(dst_t), nb3/sizeof(dst_t),
-nb01, nb02, nb03, nb10/sizeof(int32_t), nb11/sizeof(int32_t), nb12/sizeof(int32_t));
-break;
-}
-case GGML_TYPE_TQK6: {
-GGML_ASSERT(ne00 > 0 && ne00%QK_TQK == 0 && ne12 > 0);
-GGML_ASSERT(ne11 <= std::numeric_limits<uint32_t>::max()/ne12);
-const dim3 grid(ne10, MIN((ne00+255)/256, UINT16_MAX), MIN(ne11*ne12, UINT16_MAX));
-k_get_rows_tqk6<dst_t><<<grid, 256, 0, stream>>>(src0_d, src1_d, dst_d,
-ne00, ne11, init_fastdiv_values(ne12), nb1/sizeof(dst_t), nb2/sizeof(dst_t), nb3/sizeof(dst_t),
-nb01, nb02, nb03, nb10/sizeof(int32_t), nb11/sizeof(int32_t), nb12/sizeof(int32_t));
-break;
-}
-case GGML_TYPE_TQK7: {
-GGML_ASSERT(ne00 > 0 && ne00%QK_TQK == 0 && ne12 > 0);
-GGML_ASSERT(ne11 <= std::numeric_limits<uint32_t>::max()/ne12);
-const dim3 grid(ne10, MIN((ne00+255)/256, UINT16_MAX), MIN(ne11*ne12, UINT16_MAX));
-k_get_rows_tqk7<dst_t><<<grid, 256, 0, stream>>>(src0_d, src1_d, dst_d,
-ne00, ne11, init_fastdiv_values(ne12), nb1/sizeof(dst_t), nb2/sizeof(dst_t), nb3/sizeof(dst_t),
-nb01, nb02, nb03, nb10/sizeof(int32_t), nb11/sizeof(int32_t), nb12/sizeof(int32_t));
-break;
-}
-
-case GGML_TYPE_TQ2_T: {
-GGML_ASSERT(ne00 > 0 && ne00%QK_TQ2_T == 0 && ne12 > 0);
-GGML_ASSERT(ne11 <= std::numeric_limits<uint32_t>::max()/ne12);
-const dim3 grid(ne10, MIN((ne00+255)/256, UINT16_MAX), MIN(ne11*ne12, UINT16_MAX));
-k_get_rows_tq2_t<dst_t><<<grid, 256, 0, stream>>>(src0_d, src1_d, dst_d,
-ne00, ne11, init_fastdiv_values(ne12), nb1/sizeof(dst_t), nb2/sizeof(dst_t), nb3/sizeof(dst_t),
-nb01, nb02, nb03, nb10/sizeof(int32_t), nb11/sizeof(int32_t), nb12/sizeof(int32_t));
-break;
-}
-
-case GGML_TYPE_IQ2_BN: {
-GGML_ASSERT(ne00 > 0 && ne00%QK_IQ2BN == 0 && ne12 > 0);
-GGML_ASSERT(ne11 <= std::numeric_limits<uint32_t>::max()/ne12);
-const dim3 grid(ne10, MIN((ne00+255)/256, UINT16_MAX), MIN(ne11*ne12, UINT16_MAX));
-k_get_rows_iq2_bn<dst_t><<<grid, 256, 0, stream>>>(src0_d, src1_d, dst_d,
-ne00, ne11, init_fastdiv_values(ne12), nb1/sizeof(dst_t), nb2/sizeof(dst_t), nb3/sizeof(dst_t),
-nb01, nb02, nb03, nb10/sizeof(int32_t), nb11/sizeof(int32_t), nb12/sizeof(int32_t));
-break;
-}
-case GGML_TYPE_IQ4_KSS:
-get_rows_cuda_kq<32, dst_t, dequantize_iq4_kss<dst_t>>(src0_d, src1_d, dst_d,
-ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
-break;
+            get_rows_cuda_kq<32, dst_t, dequantize_iq3_ks<dst_t>>(src0_d, src1_d, dst_d,
+                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_IQ4_KS:
+            get_rows_cuda_kq<32, dst_t, dequantize_iq4_ks<dst_t>>(src0_d, src1_d, dst_d,
+                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_IQ4_KSS:
+            get_rows_cuda_kq<32, dst_t, dequantize_iq4_kss<dst_t>>(src0_d, src1_d, dst_d,
+                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_IQ5_KS:
+            get_rows_cuda_kq<32, dst_t, dequantize_iq5_ks<dst_t>>(src0_d, src1_d, dst_d,
+                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_IQ1_KT:
+            launch_get_rows_custom_scalar<dst_t, gr_val_iq1_kt>(src0_d, src1_d, dst_d, ne00, 32,
+                nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_IQ2_KT:
+            launch_get_rows_custom_scalar<dst_t, gr_val_iq2_kt>(src0_d, src1_d, dst_d, ne00, 32,
+                nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_IQ3_KT:
+            launch_get_rows_custom_scalar<dst_t, gr_val_iq3_kt>(src0_d, src1_d, dst_d, ne00, 32,
+                nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_IQ4_KT:
+            launch_get_rows_custom_scalar<dst_t, gr_val_iq4_kt>(src0_d, src1_d, dst_d, ne00, 32,
+                nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_IQ1_BN:
+            launch_get_rows_custom_scalar<dst_t, gr_val_iq1_bn>(src0_d, src1_d, dst_d, ne00, QK_IQ1BN,
+                nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_IQ2_BN:
+            launch_get_rows_custom_scalar<dst_t, gr_val_iq2_bn>(src0_d, src1_d, dst_d, ne00, QK_IQ2BN,
+                nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_Q6_0:
+            launch_get_rows_custom_scalar<dst_t, gr_val_q6_0>(src0_d, src1_d, dst_d, ne00, QK6_0,
+                nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_PQ2_0:
+            launch_get_rows_custom_scalar<dst_t, gr_val_pq2_0>(src0_d, src1_d, dst_d, ne00, QK_PQ2_0,
+                nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_PTQ1_0:
+            launch_get_rows_custom_scalar<dst_t, gr_val_ptq1_0>(src0_d, src1_d, dst_d, ne00, QK_PTQ1_0,
+                nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_TQK6:
+            launch_get_rows_custom_scalar<dst_t, gr_val_tqk6>(src0_d, src1_d, dst_d, ne00, QK_TQK,
+                nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_TQK7:
+            launch_get_rows_custom_scalar<dst_t, gr_val_tqk7>(src0_d, src1_d, dst_d, ne00, QK_TQK,
+                nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_TQ2_T:
+            launch_get_rows_custom_scalar<dst_t, gr_val_tq2_t>(src0_d, src1_d, dst_d, ne00, QK_TQ2_T,
+                nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
 case GGML_TYPE_IQ2_K:
             get_rows_cuda_kq<32, dst_t, dequantize_iq2_k<dst_t>>(src0_d, src1_d, dst_d,
                 ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);

@@ -6599,9 +6599,48 @@ void ggml_vk_init(ggml_backend_vk_context * ctx, size_t idx) {
 #endif
 }
 
+static bool ggml_vk_is_ported_iqk_quant(ggml_type type) {
+    switch (type) {
+        case GGML_TYPE_IQ4_K:
+        case GGML_TYPE_IQ2_K:
+        case GGML_TYPE_IQ3_K:
+        case GGML_TYPE_IQ5_K:
+        case GGML_TYPE_IQ6_K:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool ggml_vk_is_custom_scalar_quant(ggml_type type) {
+    switch (type) {
+        case GGML_TYPE_IQ2_KS:
+        case GGML_TYPE_IQ3_KS:
+        case GGML_TYPE_IQ4_KS:
+        case GGML_TYPE_IQ4_KSS:
+        case GGML_TYPE_IQ5_KS:
+        case GGML_TYPE_IQ1_KT:
+        case GGML_TYPE_IQ2_KT:
+        case GGML_TYPE_IQ3_KT:
+        case GGML_TYPE_IQ4_KT:
+        case GGML_TYPE_IQ2_KL:
+        case GGML_TYPE_IQ1_BN:
+        case GGML_TYPE_IQ2_BN:
+        case GGML_TYPE_Q6_0:
+        case GGML_TYPE_PQ2_0:
+        case GGML_TYPE_PTQ1_0:
+        case GGML_TYPE_TQK6:
+        case GGML_TYPE_TQK7:
+        case GGML_TYPE_TQ2_T:
+            return true;
+        default:
+            return false;
+    }
+}
+
 vk_pipeline ggml_vk_get_to_fp16(ggml_backend_vk_context * ctx, ggml_type type) {
     VK_LOG_DEBUG("ggml_vk_get_to_fp16()");
-    if (type == GGML_TYPE_IQ4_K || type == GGML_TYPE_IQ2_KS || type == GGML_TYPE_IQ3_KS || type == GGML_TYPE_IQ4_KS || type == GGML_TYPE_IQ4_KSS || type == GGML_TYPE_IQ1_KT || type == GGML_TYPE_IQ2_KT || type == GGML_TYPE_IQ3_KT || type == GGML_TYPE_IQ4_KT || type == GGML_TYPE_IQ2_KL || type == GGML_TYPE_IQ1_BN || type == GGML_TYPE_IQ2_BN || type == GGML_TYPE_Q6_0 || type == GGML_TYPE_PQ2_0 || type == GGML_TYPE_PTQ1_0 || type == GGML_TYPE_TQK6 || type == GGML_TYPE_TQK7 || type == GGML_TYPE_TQ2_T || type == GGML_TYPE_IQ5_KS || type == GGML_TYPE_IQ2_K || type == GGML_TYPE_IQ3_K || type == GGML_TYPE_IQ5_K || type == GGML_TYPE_IQ6_K) {
+    if (ggml_vk_is_ported_iqk_quant(type) || ggml_vk_is_custom_scalar_quant(type)) {
         return ctx->device->pipeline_dequant[type];
     }
     switch (type) {
@@ -7378,10 +7417,10 @@ bool ggml_vk_dim01_contiguous(const ggml_tensor * tensor) {
 
 // Batch stride in elements of a tensor read in place.
 static uint32_t ggml_vk_batch_stride(const ggml_tensor * tensor) {
-    if (tensor->type == GGML_TYPE_IQ2_KS || tensor->type == GGML_TYPE_IQ3_KS || tensor->type == GGML_TYPE_IQ4_KS || tensor->type == GGML_TYPE_IQ4_KSS || tensor->type == GGML_TYPE_IQ1_KT || tensor->type == GGML_TYPE_IQ2_KT || tensor->type == GGML_TYPE_IQ3_KT || tensor->type == GGML_TYPE_IQ4_KT || tensor->type == GGML_TYPE_IQ2_KL || tensor->type == GGML_TYPE_IQ1_BN || tensor->type == GGML_TYPE_IQ2_BN || tensor->type == GGML_TYPE_Q6_0 || tensor->type == GGML_TYPE_PQ2_0 || tensor->type == GGML_TYPE_PTQ1_0 || tensor->type == GGML_TYPE_TQK6 || tensor->type == GGML_TYPE_TQK7 || tensor->type == GGML_TYPE_TQ2_T || tensor->type == GGML_TYPE_IQ5_KS) {
-    return uint32_t(tensor->nb[2] / ggml_row_size(tensor->type, tensor->ne[0]) * tensor->ne[0]);
-}
-return (uint32_t)(tensor->nb[2] / ggml_type_size(tensor->type) * ggml_blck_size(tensor->type));
+    if (ggml_vk_is_custom_scalar_quant(tensor->type)) {
+        return uint32_t(tensor->nb[2] / ggml_row_size(tensor->type, tensor->ne[0]) * tensor->ne[0]);
+    }
+    return (uint32_t)(tensor->nb[2] / ggml_type_size(tensor->type) * ggml_blck_size(tensor->type));
 }
 
 vk_pipeline ggml_vk_get_cpy_pipeline(ggml_backend_vk_context * ctx, const ggml_tensor * src, const ggml_tensor * dst, ggml_type to) {
@@ -17749,16 +17788,11 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                         return false;
                     }
                 }
-                if ((src0_type == GGML_TYPE_IQ1_KT || src0_type == GGML_TYPE_IQ2_KT || src0_type == GGML_TYPE_IQ3_KT || src0_type == GGML_TYPE_IQ4_KT || src0_type == GGML_TYPE_IQ2_KL) && (op->src[0]->ne[0] <= 0 || op->src[0]->ne[0]%256 != 0)) { return false; }
-                if (src0_type == GGML_TYPE_IQ1_BN && (op->src[0]->ne[0] <= 0 || op->src[0]->ne[0]%64 != 0)) { return false; }
-                if (src0_type == GGML_TYPE_IQ2_BN && (op->src[0]->ne[0] <= 0 || op->src[0]->ne[0]%64 != 0)) { return false; }
-                if (src0_type == GGML_TYPE_Q6_0 && (op->src[0]->ne[0] <= 0 || op->src[0]->ne[0]%32 != 0)) { return false; }
-                if (src0_type == GGML_TYPE_PQ2_0 && (op->src[0]->ne[0] <= 0 || op->src[0]->ne[0]%128 != 0)) { return false; }
-                if (src0_type == GGML_TYPE_PTQ1_0 && (op->src[0]->ne[0] <= 0 || op->src[0]->ne[0]%128 != 0)) { return false; }
-                if (src0_type == GGML_TYPE_TQK6 && (op->src[0]->ne[0] <= 0 || op->src[0]->ne[0]%128 != 0)) { return false; }
-                if (src0_type == GGML_TYPE_TQK7 && (op->src[0]->ne[0] <= 0 || op->src[0]->ne[0]%128 != 0)) { return false; }
-                if (src0_type == GGML_TYPE_TQ2_T && (op->src[0]->ne[0] <= 0 || op->src[0]->ne[0]%128 != 0)) { return false; }
-                if ((src0_type == GGML_TYPE_IQ4_K || src0_type == GGML_TYPE_IQ2_K || src0_type == GGML_TYPE_IQ3_K || src0_type == GGML_TYPE_IQ5_K || src0_type == GGML_TYPE_IQ6_K) && !ggml_is_contiguous(op->src[0])) {
+                if (ggml_vk_is_custom_scalar_quant(src0_type) &&
+                    (op->src[0]->ne[0] <= 0 || op->src[0]->ne[0] % ggml_blck_size(src0_type) != 0)) {
+                    return false;
+                }
+                if (ggml_vk_is_ported_iqk_quant(src0_type) && !ggml_is_contiguous(op->src[0])) {
                     return false;
                 }
                 if (op->op == GGML_OP_MUL_MAT_ID) {
@@ -17769,7 +17803,7 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                             return false;
                         }
                     }
-                    const ggml_type tile_type = (src0_type == GGML_TYPE_IQ4_K || src0_type == GGML_TYPE_IQ2_K || src0_type == GGML_TYPE_IQ3_K || src0_type == GGML_TYPE_IQ5_K || src0_type == GGML_TYPE_IQ6_K) ? GGML_TYPE_F16 : src0_type;
+                    const ggml_type tile_type = ggml_vk_is_ported_iqk_quant(src0_type) ? GGML_TYPE_F16 : src0_type;
                     if (!device->mul_mat_id_s[tile_type] && !device->mul_mat_id_m[tile_type] && !device->mul_mat_id_l[tile_type]) {
                         // If there's not enough shared memory for row_ids and the result tile, fallback to CPU
                         return false;
@@ -17803,28 +17837,28 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                     case GGML_TYPE_IQ3_S:
                     case GGML_TYPE_IQ4_XS:
                     case GGML_TYPE_IQ4_K:
-        case GGML_TYPE_IQ2_KS:
-case GGML_TYPE_IQ3_KS:
-case GGML_TYPE_IQ4_KS:
-case GGML_TYPE_IQ4_KSS:
-case GGML_TYPE_IQ1_KT:
-case GGML_TYPE_IQ2_KT:
-case GGML_TYPE_IQ3_KT:
-case GGML_TYPE_IQ4_KT:
-case GGML_TYPE_IQ2_KL:
-case GGML_TYPE_IQ1_BN:
-case GGML_TYPE_IQ2_BN:
-case GGML_TYPE_Q6_0:
-case GGML_TYPE_PQ2_0:
-        case GGML_TYPE_PTQ1_0:
-        case GGML_TYPE_TQK6:
-        case GGML_TYPE_TQK7:
-        case GGML_TYPE_TQ2_T:
-case GGML_TYPE_IQ5_KS:
-case GGML_TYPE_IQ2_K:
-        case GGML_TYPE_IQ3_K:
-        case GGML_TYPE_IQ5_K:
-        case GGML_TYPE_IQ6_K:
+                    case GGML_TYPE_IQ2_K:
+                    case GGML_TYPE_IQ3_K:
+                    case GGML_TYPE_IQ5_K:
+                    case GGML_TYPE_IQ6_K:
+                    case GGML_TYPE_IQ2_KS:
+                    case GGML_TYPE_IQ3_KS:
+                    case GGML_TYPE_IQ4_KS:
+                    case GGML_TYPE_IQ4_KSS:
+                    case GGML_TYPE_IQ5_KS:
+                    case GGML_TYPE_IQ1_KT:
+                    case GGML_TYPE_IQ2_KT:
+                    case GGML_TYPE_IQ3_KT:
+                    case GGML_TYPE_IQ4_KT:
+                    case GGML_TYPE_IQ2_KL:
+                    case GGML_TYPE_IQ1_BN:
+                    case GGML_TYPE_IQ2_BN:
+                    case GGML_TYPE_Q6_0:
+                    case GGML_TYPE_PQ2_0:
+                    case GGML_TYPE_PTQ1_0:
+                    case GGML_TYPE_TQK6:
+                    case GGML_TYPE_TQK7:
+                    case GGML_TYPE_TQ2_T:
                     case GGML_TYPE_IQ4_NL:
                     case GGML_TYPE_MXFP4:
                     case GGML_TYPE_NVFP4:

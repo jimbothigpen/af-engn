@@ -1225,6 +1225,32 @@ static bool op_filter_entry_matches(std::string_view entry, std::string_view op_
     return std::regex_search(op_name.data(), op_name.data() + op_name.size(), re);
 }
 
+static bool cuda_custom_scalar_supports_skipped_ids(ggml_type type) {
+    switch (type) {
+        case GGML_TYPE_IQ2_KS:
+        case GGML_TYPE_IQ3_KS:
+        case GGML_TYPE_IQ4_KS:
+        case GGML_TYPE_IQ4_KSS:
+        case GGML_TYPE_IQ5_KS:
+        case GGML_TYPE_IQ1_KT:
+        case GGML_TYPE_IQ2_KT:
+        case GGML_TYPE_IQ3_KT:
+        case GGML_TYPE_IQ4_KT:
+        case GGML_TYPE_IQ2_KL:
+        case GGML_TYPE_IQ1_BN:
+        case GGML_TYPE_IQ2_BN:
+        case GGML_TYPE_Q6_0:
+        case GGML_TYPE_PQ2_0:
+        case GGML_TYPE_PTQ1_0:
+        case GGML_TYPE_TQK6:
+        case GGML_TYPE_TQK7:
+        case GGML_TYPE_TQ2_T:
+            return true;
+        default:
+            return false;
+    }
+}
+
 // TODO: [TAG_MUL_MAT_ID_SKIP] see https://github.com/ggml-org/llama.cpp/pull/26631
 static bool backend_lacks_skipped_ids(ggml_backend_t backend, ggml_cgraph * gf) {
     const char * name = ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(backend)));
@@ -1234,6 +1260,9 @@ static bool backend_lacks_skipped_ids(ggml_backend_t backend, ggml_cgraph * gf) 
     for (int i = 0; i < ggml_graph_n_nodes(gf); i++) {
         const ggml_tensor * node = ggml_graph_node(gf, i);
         if (node->op != GGML_OP_MUL_MAT_ID && node->op != GGML_OP_ADD_ID) {
+            continue;
+        }
+        if (node->op == GGML_OP_MUL_MAT_ID && node->src[0] && cuda_custom_scalar_supports_skipped_ids(node->src[0]->type)) {
             continue;
         }
         const ggml_tensor * ids = node->src[2];
@@ -12379,6 +12408,16 @@ for (int n : {32, 64, 96, 128, 160, 192, 224, 288, 320, 352, 384, 416, 448, 480,
 }
 for (int k : {256, 512}) {
     for (bool b : {false, true}) {
+        test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_IQ2_KS, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, true));
+        test_cases.emplace_back(new test_mul_mat_id_dup(GGML_TYPE_IQ2_KS, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, false));
+        test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_IQ3_KS, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, true));
+        test_cases.emplace_back(new test_mul_mat_id_dup(GGML_TYPE_IQ3_KS, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, false));
+        test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_IQ4_KS, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, true));
+        test_cases.emplace_back(new test_mul_mat_id_dup(GGML_TYPE_IQ4_KS, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, false));
+        test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_IQ4_KSS, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, true));
+        test_cases.emplace_back(new test_mul_mat_id_dup(GGML_TYPE_IQ4_KSS, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, false));
+        test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_IQ5_KS, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, true));
+        test_cases.emplace_back(new test_mul_mat_id_dup(GGML_TYPE_IQ5_KS, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, false));
         test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_IQ3_KT, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, true));
         test_cases.emplace_back(new test_mul_mat_id_dup(GGML_TYPE_IQ3_KT, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, false));
         test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_IQ4_KT, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, true));
