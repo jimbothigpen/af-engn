@@ -28,6 +28,7 @@ bool ggml_cuda_is_custom_scalar_quant(enum ggml_type type) {
         case GGML_TYPE_TQK7:
         case GGML_TYPE_TQ2_T:
         case GGML_TYPE_TQP5:
+        case GGML_TYPE_TQP6:
             return true;
         default:
             return false;
@@ -145,6 +146,7 @@ DEFINE_SCALAR_VAL_2(val_tqk6,    tqk6_value)
 DEFINE_SCALAR_VAL_2(val_tqk7,    tqk7_value)
 DEFINE_SCALAR_VAL_2(val_tq2_t,   tq2_t_value)
 DEFINE_SCALAR_VAL_2(val_tqp5,    tqp5_value)
+DEFINE_SCALAR_VAL_2(val_tqp6,    tqp6_value)
 
 #undef DEFINE_SCALAR_VAL_2
 #undef DEFINE_SCALAR_VAL_3
@@ -172,6 +174,7 @@ void ggml_cuda_mul_mat_custom_scalar(
         case GGML_TYPE_TQK7:    launch_mul_mat_custom_scalar<val_tqk7>   (ctx, src0, src1, ids, dst); break;
         case GGML_TYPE_TQ2_T:   launch_mul_mat_custom_scalar<val_tq2_t>  (ctx, src0, src1, ids, dst); break;
         case GGML_TYPE_TQP5:    launch_mul_mat_custom_scalar<val_tqp5>   (ctx, src0, src1, ids, dst); break;
+        case GGML_TYPE_TQP6:    launch_mul_mat_custom_scalar<val_tqp6>   (ctx, src0, src1, ids, dst); break;
         default:
             GGML_ABORT("%s: unsupported type %s\n", __func__, ggml_type_name(src0->type));
     }

@@ -24,6 +24,7 @@
 #include "ggml-tqk7-encoder.h"
 #include "ggml-tq2-t-encoder.h"
 #include "ggml-tqp5-encoder.h"
+#include "ggml-tqp6-encoder.h"
 
 #ifdef GGML_USE_CPU_HBM
 #include <hbwmalloc.h>
@@ -1088,6 +1089,14 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
         .to_float                 = (ggml_to_float_t) dequantize_row_tqp5,
         .from_float_ref           = (ggml_from_float_t) quantize_row_tqp5_ref,
     },
+[GGML_TYPE_TQP6] = {
+.type_name                = "tqp6",
+.blck_size                = QK_TQP,
+.type_size                = sizeof(block_tqp6),
+.is_quantized             = true,
+.to_float                 = (ggml_to_float_t) dequantize_row_tqp6,
+.from_float_ref           = (ggml_from_float_t) quantize_row_tqp6_ref,
+},
     [GGML_TYPE_Q6_0] = {
         .type_name                = "q6_0",
         .blck_size                = QK6_0,
@@ -8637,6 +8646,7 @@ case GGML_TYPE_TQK6:    result = ggml_quantize_tqk6_scalar(src + start, (char *)
 case GGML_TYPE_TQK7:    result = ggml_quantize_tqk7_scalar(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
 case GGML_TYPE_TQ2_T:   result = ggml_quantize_tq2_t_scalar(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
 case GGML_TYPE_TQP5:   result = ggml_quantize_tqp5_scalar(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
+case GGML_TYPE_TQP6:   result = ggml_quantize_tqp6_scalar(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
 case GGML_TYPE_F16:
             {
                 size_t elemsize = sizeof(ggml_fp16_t);

@@ -5609,6 +5609,7 @@ case GGML_TYPE_IQ2_BN:
         case GGML_TYPE_TQK7:
         case GGML_TYPE_TQ2_T:
         case GGML_TYPE_TQP5:
+        case GGML_TYPE_TQP6:
 case GGML_TYPE_IQ4_K:
             {
                 ggml_compute_forward_get_rows_q(params, dst);

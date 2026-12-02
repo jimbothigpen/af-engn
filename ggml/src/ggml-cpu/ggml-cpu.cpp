@@ -499,6 +499,11 @@ if ((op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID) &&
     return false;
 }
 
+if ((op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID) &&
+    src0->type == GGML_TYPE_TQP6 && src0->ne[0] % QK_TQP != 0) {
+    return false;
+}
+
     switch (op->op) {
         case GGML_OP_FLASH_ATTN_EXT:
             return !ggml_flash_attn_ext_has_bias(op) || ggml_flash_attn_ext_bias_is_indexed(op);

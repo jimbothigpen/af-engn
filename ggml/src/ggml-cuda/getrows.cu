@@ -55,6 +55,7 @@ DEFINE_GR_VAL_2(gr_val_tqk6,   tqk6_value)
 DEFINE_GR_VAL_2(gr_val_tqk7,   tqk7_value)
 DEFINE_GR_VAL_2(gr_val_tq2_t,  tq2_t_value)
 DEFINE_GR_VAL_2(gr_val_tqp5,   tqp5_value)
+DEFINE_GR_VAL_2(gr_val_tqp6,   tqp6_value)
 
 #undef DEFINE_GR_VAL_2
 #undef DEFINE_GR_VAL_3
@@ -535,6 +536,10 @@ static void ggml_cuda_get_rows_switch_src0_type(
             break;
         case GGML_TYPE_TQP5:
             launch_get_rows_custom_scalar<dst_t, gr_val_tqp5>(src0_d, src1_d, dst_d, ne00, QK_TQP,
+                nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_TQP6:
+            launch_get_rows_custom_scalar<dst_t, gr_val_tqp6>(src0_d, src1_d, dst_d, ne00, QK_TQP,
                 nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
             break;
 case GGML_TYPE_IQ2_K:

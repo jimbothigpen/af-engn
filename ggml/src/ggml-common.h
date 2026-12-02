@@ -312,6 +312,11 @@ typedef struct {
     uint8_t   qs[8*5]; // 64 steps * 5 bits = 320-bit circular stream, offset 2, size 40
 } block_tqp5;
 static_assert(sizeof(block_tqp5) == sizeof(ggml_half) + 8*5, "wrong tqp5 block size/padding");
+typedef struct {
+ggml_half d;       // FP16 scale, offset 0, size 2
+uint8_t   qs[8*6]; // 64 steps * 6 bits = 384-bit circular stream, offset 2, size 48
+} block_tqp6;
+static_assert(sizeof(block_tqp6) == sizeof(ggml_half) + 8*6, "wrong tqp6 block size/padding");
 
 //
 // Super-block quantization structures
