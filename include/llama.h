@@ -499,6 +499,8 @@ extern "C" {
         const enum ggml_type * target_exclude;                      // pointer to excluded GGML_TYPEs
         ggml_abort_callback abort_callback;                         // callback to abort quantization
         void * abort_callback_data;                                 // pointer to user data for abort_callback
+        const struct llama_model_tensor_override * exact_tt_overrides; // optional null-terminated exact-name tensor overrides (no regex)
+        const char * dump_allocation_file;                          // optional path to dump resolved per-tensor allocation (works with --dry-run)
     } llama_model_quantize_params;
 
     typedef struct llama_logit_bias {

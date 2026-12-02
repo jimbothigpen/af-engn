@@ -146,6 +146,7 @@ static bool try_parse_ftype(const std::string & ftype_str_in, llama_ftype & ftyp
 static void usage(const char * executable) {
     printf("usage: %s [--help] [--allow-requantize] [--leave-output-tensor] [--pure] [--imatrix] [--include-weights]\n", executable);
     printf("       [--exclude-weights] [--output-tensor-type] [--token-embedding-type] [--tensor-type] [--tensor-type-file] [--prune-layers]\n");
+    printf("       [--rco-allocation] [--rco-remap] [--dump-allocation]\n");
     printf("       [--keep-split] [--override-kv] [--dry-run] [--max-buffer-size] [--target-bpw] [--target-size] [--target-exclude] [--state-file]\n");
     printf("       model-f32.gguf [model-quant.gguf] type [nthreads]\n\n");
     printf("  --allow-requantize\n");
@@ -175,6 +176,14 @@ static void usage(const char * executable) {
     printf("                                      list of tensors to quantize to a specific ggml_type\n");
     printf("                                      this is an advanced option to selectively quantize a long list of tensors.\n");
     printf("                                      the file should use the same format as above, separated by spaces or newlines.\n");
+    printf("  --rco-allocation file_name\n");
+    printf("                                      exact per-tensor allocation file (ISTA-DASLab format: '<tensor_name>: <ggml_type>' or '<tensor_name>=<ggml_type>');\n");
+    printf("                                      ignores blank lines and '#' comments; exact O(1) tensor-name match (CLI --tensor-type takes higher priority).\n");
+    printf("  --rco-remap SRC_TYPE=DST_TYPE\n");
+    printf("                                      remap quant types loaded from --rco-allocation (repeatable, case-insensitive; requires --rco-allocation).\n");
+    printf("                                      example: --rco-remap IQ3_S=IQ3_KS --rco-remap IQ4_XS=IQ4_KSS\n");
+    printf("  --dump-allocation file_name\n");
+    printf("                                      write resolved per-tensor allocation in canonical ISTA-DASLab format (works with --dry-run).\n");
     printf("  --prune-layers L0,L1,L2...\n");
     printf("                                      comma-separated list of layer numbers to prune from the model\n");
     printf("                                      WARNING: this is an advanced option, use with care.\n");
@@ -465,6 +474,108 @@ static bool parse_tensor_type_file(const char * filename, std::vector<tensor_typ
     return true;
 }
 
+static std::string trim_ascii(const std::string & s) {
+    size_t start = 0;
+    while (start < s.size() && std::isspace((unsigned char) s[start])) {
+        ++start;
+    }
+    size_t end = s.size();
+    while (end > start && std::isspace((unsigned char) s[end - 1])) {
+        --end;
+    }
+    return s.substr(start, end - start);
+}
+
+static bool parse_rco_allocation_file(const char * filename, std::vector<tensor_type_option> & exact_opts) {
+    std::ifstream file(filename);
+    if (!file) {
+        fprintf(stderr, "\n%s: failed to open file '%s': %s\n\n", __func__, filename, std::strerror(errno));
+        return false;
+    }
+
+    std::unordered_map<std::string, size_t> seen_idx;
+    for (size_t i = 0; i < exact_opts.size(); ++i) {
+        seen_idx[exact_opts[i].name] = i;
+    }
+
+    std::string raw_line;
+    size_t line_no = 0;
+    while (std::getline(file, raw_line)) {
+        ++line_no;
+        const size_t hash = raw_line.find('#');
+        std::string line = trim_ascii(hash == std::string::npos ? raw_line : raw_line.substr(0, hash));
+        if (line.empty()) {
+            continue;
+        }
+
+        const size_t sep = line.find_first_of(":=");
+        if (sep == std::string::npos) {
+            fprintf(stderr, "\n%s: %s:%zu: malformed entry '%s' (expected '<tensor_name>: <ggml_type>' or '<tensor_name>=<ggml_type>')\n\n",
+                __func__, filename, line_no, line.c_str());
+            return false;
+        }
+
+        const std::string tn = trim_ascii(line.substr(0, sep));
+        const std::string qt = trim_ascii(line.substr(sep + 1));
+        if (tn.empty()) {
+            fprintf(stderr, "\n%s: %s:%zu: missing tensor name\n\n", __func__, filename, line_no);
+            return false;
+        }
+        if (qt.empty()) {
+            fprintf(stderr, "\n%s: %s:%zu: missing quantization type for tensor '%s'\n\n", __func__, filename, line_no, tn.c_str());
+            return false;
+        }
+
+        const ggml_type type = parse_ggml_type(qt.c_str());
+        if (type == GGML_TYPE_COUNT) {
+            fprintf(stderr, "\n%s: %s:%zu: invalid quantization type '%s' for tensor '%s'\n\n",
+                __func__, filename, line_no, qt.c_str(), tn.c_str());
+            return false;
+        }
+
+        auto it = seen_idx.find(tn);
+        if (it != seen_idx.end()) {
+            exact_opts[it->second].type = type;
+        } else {
+            seen_idx[tn] = exact_opts.size();
+            exact_opts.push_back({tn, type});
+        }
+    }
+
+    return true;
+}
+
+static bool parse_rco_remap(const char * data, std::unordered_map<ggml_type, ggml_type> & remap) {
+    if (!data) {
+        fprintf(stderr, "\n%s: missing remap specification\n\n", __func__);
+        return false;
+    }
+    const std::string s(data);
+    const size_t eq = s.find('=');
+    if (eq == std::string::npos) {
+        fprintf(stderr, "\n%s: malformed --rco-remap '%s' (expected SRC_TYPE=DST_TYPE)\n\n", __func__, data);
+        return false;
+    }
+    const std::string src_s = trim_ascii(s.substr(0, eq));
+    const std::string dst_s = trim_ascii(s.substr(eq + 1));
+    if (src_s.empty() || dst_s.empty()) {
+        fprintf(stderr, "\n%s: malformed --rco-remap '%s' (expected SRC_TYPE=DST_TYPE)\n\n", __func__, data);
+        return false;
+    }
+    const ggml_type src_t = parse_ggml_type(src_s.c_str());
+    if (src_t == GGML_TYPE_COUNT) {
+        fprintf(stderr, "\n%s: invalid source type '%s' in --rco-remap '%s'\n\n", __func__, src_s.c_str(), data);
+        return false;
+    }
+    const ggml_type dst_t = parse_ggml_type(dst_s.c_str());
+    if (dst_t == GGML_TYPE_COUNT) {
+        fprintf(stderr, "\n%s: invalid destination type '%s' in --rco-remap '%s'\n\n", __func__, dst_s.c_str(), data);
+        return false;
+    }
+    remap[src_t] = dst_t;
+    return true;
+}
+
 static bool parse_layer_prune(const char * data, std::vector<int> & prune_layers) {
     if (!data) {
         printf("\n%s: no layer pruning ids provided\n\n", __func__);
@@ -643,6 +754,10 @@ int llama_quantize(int argc, char ** argv) {
     std::vector<tensor_type_option> tensor_type_opts;
     std::vector<int> prune_layers;
     std::vector<ggml_type> target_exclude;
+    std::vector<tensor_type_option> exact_tensor_type_opts;
+    std::unordered_map<ggml_type, ggml_type> rco_remaps;
+    std::string rco_allocation_file;
+    std::string dump_allocation_file;
     float target_bpw = -1.0f;
     int64_t target_size = -1;
 
@@ -675,6 +790,23 @@ int llama_quantize(int argc, char ** argv) {
             if (arg_idx == argc-1 || !parse_tensor_type_file(argv[++arg_idx], tensor_type_opts)) {
                 usage(argv[0]);
             }
+        } else if (strcmp(argv[arg_idx], "--rco-allocation") == 0) {
+            if (arg_idx == argc-1) {
+                usage(argv[0]);
+            }
+            rco_allocation_file = argv[++arg_idx];
+            if (!parse_rco_allocation_file(rco_allocation_file.c_str(), exact_tensor_type_opts)) {
+                return 1;
+            }
+        } else if (strcmp(argv[arg_idx], "--rco-remap") == 0) {
+            if (arg_idx == argc-1 || !parse_rco_remap(argv[++arg_idx], rco_remaps)) {
+                return 1;
+            }
+        } else if (strcmp(argv[arg_idx], "--dump-allocation") == 0) {
+            if (arg_idx == argc-1) {
+                usage(argv[0]);
+            }
+            dump_allocation_file = argv[++arg_idx];
         } else if (strcmp(argv[arg_idx], "--target-bpw") == 0) {
             if (arg_idx == argc-1 || !parse_target_bpw(argv[++arg_idx], target_bpw)) {
                 usage(argv[0]);
@@ -753,6 +885,25 @@ int llama_quantize(int argc, char ** argv) {
     if (target_bpw != -1.0f && target_size != -1) {
         usage(argv[0]);
     }
+    if (!rco_remaps.empty() && rco_allocation_file.empty()) {
+        fprintf(stderr, "%s: error: --rco-remap requires --rco-allocation\n", __func__);
+        return 1;
+    }
+
+    size_t n_rco_remapped = 0;
+    if (!exact_tensor_type_opts.empty() && !rco_remaps.empty()) {
+        for (auto & opt : exact_tensor_type_opts) {
+            auto it = rco_remaps.find(opt.type);
+            if (it != rco_remaps.end() && it->second != opt.type) {
+                opt.type = it->second;
+                ++n_rco_remapped;
+            }
+        }
+    }
+    if (!rco_allocation_file.empty()) {
+        fprintf(stderr, "%s: rco-allocation: loaded %zu entries from '%s', %zu remapped\n",
+            __func__, exact_tensor_type_opts.size(), rco_allocation_file.c_str(), n_rco_remapped);
+    }
 
     std::vector<std::string> imatrix_datasets;
     std::unordered_map<std::string, std::vector<float>> values_data;
@@ -766,6 +917,7 @@ int llama_quantize(int argc, char ** argv) {
     std::vector<llama_model_imatrix_data> sdata;
     std::vector<const char *> sschema;
     std::vector<llama_model_tensor_override> tto;
+    std::vector<llama_model_tensor_override> exact_tto;
 
     if (!values_data.empty()) {
         vdata.reserve(values_data.size() + 1);
@@ -832,6 +984,15 @@ int llama_quantize(int argc, char ** argv) {
         for (const auto & tt : tensor_type_opts) { tto.push_back({tt.name.c_str(), tt.type}); }
         tto.push_back({nullptr, GGML_TYPE_COUNT});  // array terminator
         params.tt_overrides = tto.data();
+    }
+    if (!exact_tensor_type_opts.empty()) {
+        exact_tto.reserve(exact_tensor_type_opts.size() + 1);
+        for (const auto & tt : exact_tensor_type_opts) { exact_tto.push_back({tt.name.c_str(), tt.type}); }
+        exact_tto.push_back({nullptr, GGML_TYPE_COUNT});  // array terminator
+        params.exact_tt_overrides = exact_tto.data();
+    }
+    if (!dump_allocation_file.empty()) {
+        params.dump_allocation_file = dump_allocation_file.c_str();
     }
     if (!target_exclude.empty()) {
         target_exclude.push_back(GGML_TYPE_COUNT);  // array terminator

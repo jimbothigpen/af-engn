@@ -7,12 +7,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <cerrno>
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
 #include <exception>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <numeric>
 #include <optional>
@@ -182,6 +184,8 @@ struct quantize_state_impl {
     };
 
     std::vector<tensor_type_pattern> tensor_type_patterns;
+    std::unordered_map<std::string, ggml_type> exact_tt_overrides;
+    std::unordered_set<std::string> matched_exact_tt_overrides;
     std::array<bool, GGML_TYPE_COUNT> ignored_types{};
     bool has_ignored_types = false;
 
@@ -190,6 +194,12 @@ struct quantize_state_impl {
         if (params->tt_overrides) {
             for (const auto * o = params->tt_overrides; o->pattern != nullptr; o++) {
                 tensor_type_patterns.push_back({o->pattern, std::regex(o->pattern), o->type});
+            }
+        }
+
+        if (params->exact_tt_overrides) {
+            for (const auto * o = params->exact_tt_overrides; o->pattern != nullptr; o++) {
+                exact_tt_overrides[o->pattern] = o->type;
             }
         }
 
@@ -211,6 +221,19 @@ static ggml_type tensor_type_override_for(const quantize_state_impl & qs, const 
     const std::string name(tensor_name);
     for (const auto & p : qs.tensor_type_patterns) {
         if (std::regex_search(name, p.regex)) { return p.type; }
+    }
+
+    return GGML_TYPE_COUNT;
+}
+
+// O(1) exact-name override (--rco-allocation) or GGML_TYPE_COUNT if none
+static ggml_type exact_tensor_type_override_for(quantize_state_impl & qs, const char * tensor_name) {
+    if (qs.exact_tt_overrides.empty()) { return GGML_TYPE_COUNT; }
+
+    const auto it = qs.exact_tt_overrides.find(tensor_name);
+    if (it != qs.exact_tt_overrides.end()) {
+        qs.matched_exact_tt_overrides.insert(it->first);
+        return it->second;
     }
 
     return GGML_TYPE_COUNT;
@@ -822,6 +845,24 @@ static ggml_type llama_tensor_get_type(quantize_state_impl & qs,
 ) {
     if (params->target_bpw != -1.0f || params->target_size != -1) { return tensor->type; }
     if (!tensor_allows_quantization(params, qs.model.arch, tensor)) { return tensor->type; }
+
+    // When exact_tt_overrides (--rco-allocation) is active, enforce strict precedence:
+    //   1. Explicit CLI --tensor-type / --tensor-type-file regex overrides
+    //   2. Exact match in exact_tt_overrides
+    //   3. --token-embedding-type / --output-tensor-type and standard ftype heuristics
+    if (!qs.exact_tt_overrides.empty()) {
+        const ggml_type regex_type = tensor_type_override_for(qs, tensor->name);
+        const ggml_type exact_type = exact_tensor_type_override_for(qs, tensor->name);
+        if (regex_type != GGML_TYPE_COUNT) {
+            LLAMA_LOG_WARN("%s: %-36s - applying manual override: %s -> %s\n",
+                __func__, tensor->name, ggml_type_name(exact_type != GGML_TYPE_COUNT ? exact_type : default_type), ggml_type_name(regex_type));
+            return ggml_is_quantized(regex_type) ? tensor_type_fallback(qs, tensor, regex_type) : regex_type;
+        }
+        if (exact_type != GGML_TYPE_COUNT) {
+            return ggml_is_quantized(exact_type) ? tensor_type_fallback(qs, tensor, exact_type) : exact_type;
+        }
+    }
+
     if (params->token_embedding_type < GGML_TYPE_COUNT && tm.category == TENSOR_CATEGORY_TOKEN_EMBD) {
         // per_layer_token_embd follows --token-embedding-type by default, but it is a large
         // separate table, so let an explicit --tensor-type name it
@@ -3466,8 +3507,20 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
 
         metadata[i].allows_quantization = tensor_allows_quantization(params, model->arch, tensor);
 
-        if (metadata[i].allows_quantization) { metadata[i].target_type = llama_tensor_get_type(qs, params, tensor, default_type, metadata[i]); }
-        else { metadata[i].target_type = tensor->type; }
+        if (metadata[i].allows_quantization) {
+            metadata[i].target_type = llama_tensor_get_type(qs, params, tensor, default_type, metadata[i]);
+        } else {
+            metadata[i].target_type = tensor->type;
+            const ggml_type exact_type = exact_tensor_type_override_for(qs, tensor->name);
+            if (exact_type != GGML_TYPE_COUNT) {
+                if (exact_type == GGML_TYPE_F32 || exact_type == GGML_TYPE_F16 || exact_type == GGML_TYPE_BF16) {
+                    metadata[i].target_type = exact_type;
+                } else {
+                    LLAMA_LOG_WARN("%s: %-36s - ignoring non-float rco-allocation override (%s) on non-quantizable tensor (keeping %s)\n",
+                        __func__, tensor->name, ggml_type_name(exact_type), ggml_type_name(tensor->type));
+                }
+            }
+        }
 
         if (metadata[i].allows_quantization && unused_kv_tensors.count(metadata[i].name)) {
             metadata[i].target_type = tensor_type_fallback(qs, tensor, GGML_TYPE_Q4_0);
@@ -3499,6 +3552,30 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                                 "============================================================================\n\n",
                                 metadata[i].name.c_str(), ggml_type_name(metadata[i].target_type));
                 throw std::runtime_error("this quantization requires an imatrix!");
+            }
+        }
+    }
+
+    // validate exact_tt_overrides (--rco-allocation) coverage and warn on unmatched entries
+    if (!qs.exact_tt_overrides.empty()) {
+        std::vector<std::string> unmatched;
+        for (const auto & kv : qs.exact_tt_overrides) {
+            if (!qs.matched_exact_tt_overrides.count(kv.first)) {
+                unmatched.push_back(kv.first);
+            }
+        }
+        std::sort(unmatched.begin(), unmatched.end());
+        LLAMA_LOG_INFO("%s: rco-allocation: matched %zu/%zu entries against %zu model tensors\n",
+            __func__, qs.matched_exact_tt_overrides.size(), qs.exact_tt_overrides.size(), tensors.size());
+        if (!unmatched.empty()) {
+            const size_t n_show = std::min<size_t>(unmatched.size(), 20);
+            LLAMA_LOG_WARN("%s: WARNING: %zu rco-allocation entry(ies) did not match any tensor in '%s':\n",
+                __func__, unmatched.size(), fname_inp.c_str());
+            for (size_t u = 0; u < n_show; ++u) {
+                LLAMA_LOG_WARN("%s:     %s\n", __func__, unmatched[u].c_str());
+            }
+            if (unmatched.size() > n_show) {
+                LLAMA_LOG_WARN("%s:     ... and %zu more\n", __func__, unmatched.size() - n_show);
             }
         }
     }
@@ -3831,6 +3908,49 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
     if (qs.n_fallback > 0) {
         LLAMA_LOG_WARN("%s: WARNING: %d of %d tensor(s) required fallback quantization\n", __func__, qs.n_fallback, ml.n_tensors);
     }
+
+    if (params->dump_allocation_file && params->dump_allocation_file[0] != '\0') {
+        auto upper_type_name = [](ggml_type t) -> std::string {
+            std::string s = ggml_type_name(t);
+            for (char & c : s) { c = (char) std::toupper((unsigned char) c); }
+            return s;
+        };
+
+        std::map<std::string, size_t> hist;
+        for (size_t i = 0; i < tensors.size(); ++i) {
+            hist[upper_type_name(metadata[i].target_type)]++;
+        }
+
+        std::ofstream dump_out(params->dump_allocation_file);
+        if (!dump_out) {
+            throw std::runtime_error(format("failed to open --dump-allocation output file '%s': %s",
+                params->dump_allocation_file, std::strerror(errno)));
+        }
+
+        const double whole_bpw = ml.n_elements > 0 ? total_size_new * 8.0 / ml.n_elements : 0.0;
+        dump_out << "# RCO per-tensor GGUF allocation\n";
+        dump_out << "# Source: " << fname_inp << "\n";
+        dump_out << "# Whole-file bpw: " << format("%.4f", whole_bpw) << "\n";
+        dump_out << "# Tensors: " << tensors.size() << "\n";
+        dump_out << "# Histogram:";
+        bool first = true;
+        for (const auto & kv : hist) {
+            dump_out << (first ? " " : ", ") << kv.first << "=" << kv.second;
+            first = false;
+        }
+        dump_out << "\n";
+        dump_out << "# Format: <tensor_name>: <GGML quantization/storage type>\n\n";
+
+        for (size_t i = 0; i < tensors.size(); ++i) {
+            dump_out << metadata[i].name << ": " << upper_type_name(metadata[i].target_type) << "\n";
+        }
+        dump_out.flush();
+        if (!dump_out) {
+            throw std::runtime_error(format("failed writing --dump-allocation file '%s'", params->dump_allocation_file));
+        }
+        LLAMA_LOG_INFO("%s: dumped resolved allocation (%zu tensors, %.4f BPW) to '%s'\n",
+            __func__, tensors.size(), whole_bpw, params->dump_allocation_file);
+    }
 }
 
 // interface implementation
@@ -3859,7 +3979,9 @@ llama_model_quantize_params llama_model_quantize_default_params() {
         /*.state_file                  =*/ nullptr,
         /*.target_exclude              =*/ nullptr,
         /*.abort_callback              =*/ nullptr,
-        /*.abort_callback_data         =*/ nullptr
+        /*.abort_callback_data         =*/ nullptr,
+        /*.exact_tt_overrides          =*/ nullptr,
+        /*.dump_allocation_file        =*/ nullptr
     };
 
     return result;
