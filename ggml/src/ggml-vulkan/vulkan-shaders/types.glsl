@@ -1206,6 +1206,22 @@ uint8_t qs[32];
 #define A_TYPE_PACKED32 uint32_t
 #endif
 
+#define QUANT_K_TQP5 128
+#define QUANT_R_TQP5 1
+
+struct block_tqp5 {
+    float16_t d;
+    uint8_t qs[40];
+};
+
+#if defined(DATA_A_TQP5)
+#define QUANT_K QUANT_K_TQP5
+#define QUANT_R QUANT_R_TQP5
+#define A_TYPE uint8_t
+#define A_TYPE_PACKED16 uint16_t
+#define A_TYPE_PACKED32 uint32_t
+#endif
+
 #define QUANT_K_TQK7 128
 #define QUANT_R_TQK7 1
 

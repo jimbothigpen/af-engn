@@ -306,6 +306,12 @@ ggml_half d;
 uint8_t qs[QK_TQ2_T/4];
 } block_tq2_t;
 static_assert(sizeof(block_tq2_t) == 34, "wrong tq2_t block size/padding");
+#define QK_TQP 128
+typedef struct {
+    ggml_half d;       // scale, offset 0, size 2
+    uint8_t   qs[8*5]; // 64 steps * 5 bits = 320-bit circular stream, offset 2, size 40
+} block_tqp5;
+static_assert(sizeof(block_tqp5) == sizeof(ggml_half) + 8*5, "wrong tqp5 block size/padding");
 
 //
 // Super-block quantization structures

@@ -35,6 +35,7 @@ static const ggml_type ROW_PLAIN[] = {
 GGML_TYPE_TQK6,
 GGML_TYPE_TQK7,
 GGML_TYPE_TQ2_T,
+GGML_TYPE_TQP5,
 };
 
 static void set_row_scale(std::vector<uint8_t> & buf, size_t row, size_t row_size, int64_t meta, uint32_t bits) {
