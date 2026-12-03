@@ -426,6 +426,55 @@ static int test_quantize_imatrix_degenerate(bool verbose) {
     return num_failed;
 }
 
+static int test_quantize_imatrix_rows(bool verbose) {
+    const ggml_type type = GGML_TYPE_IQ6_K;
+    int num_failed = 0;
+    ggml_quantize_init(type);
+
+    for (int64_t n : {256, 512}) {
+        std::vector<float> x(3 * n);
+        std::vector<float> imatrix(n);
+        for (int64_t r = 0; r < 3; ++r) {
+            generate_data(0.7f * r, n, x.data() + r * n, 1.0f + 0.5f * r);
+        }
+        for (int64_t i = 0; i < n; ++i) {
+            imatrix[i] = 0.25f + 0.125f * (i % 13);
+        }
+
+        const size_t row_size = ggml_row_size(type, n);
+        for (bool weighted : {false, true}) {
+            const float * weights = weighted ? imatrix.data() : nullptr;
+            std::vector<uint8_t> reference(3 * row_size);
+            bool reference_failed = false;
+            for (int64_t r = 0; r < 3; ++r) {
+                const size_t size = ggml_quantize_chunk(type, x.data() + r * n,
+                        reference.data() + r * row_size, 0, 1, n, weights);
+                reference_failed |= size != row_size;
+            }
+
+            std::vector<uint8_t> multirow(3 * row_size, 0xA5);
+            const size_t size = ggml_quantize_chunk(type, x.data(), multirow.data(), 0, 3, n, weights);
+            const bool failed = reference_failed || size != 3 * row_size || multirow != reference;
+            num_failed += failed;
+            if (failed || verbose) {
+                printf("iq6_k imatrix rows n=%d weighted=%d: %s\n", (int) n, weighted, RESULT_STR[failed]);
+            }
+
+            std::vector<uint8_t> chunk(3 * row_size, 0xA5);
+            const size_t chunk_size = ggml_quantize_chunk(type, x.data(), chunk.data(), n, 2, n, weights);
+            const bool prefix_ok = std::all_of(chunk.begin(), chunk.begin() + row_size,
+                    [](uint8_t v) { return v == 0xA5; });
+            const bool chunk_failed = reference_failed || chunk_size != 2 * row_size || !prefix_ok ||
+                    !std::equal(chunk.begin() + row_size, chunk.end(), reference.begin() + row_size);
+            num_failed += chunk_failed;
+            if (chunk_failed || verbose) {
+                printf("iq6_k imatrix chunk n=%d weighted=%d: %s\n", (int) n, weighted, RESULT_STR[chunk_failed]);
+            }
+        }
+    }
+    return num_failed;
+}
+
 int main(int argc, char * argv[]) {
     bool verbose = false;
 
@@ -449,6 +498,7 @@ int main(int argc, char * argv[]) {
     num_failed += test_f8_e4m3(verbose);
     num_failed += test_vec_dot_q(verbose);
     num_failed += test_quantize_imatrix_degenerate(verbose);
+    num_failed += test_quantize_imatrix_rows(verbose);
 
     if (num_failed || verbose) {
         printf("%d tests failed\n", num_failed);

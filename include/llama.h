@@ -185,6 +185,7 @@ extern "C" {
         LLAMA_FTYPE_MOSTLY_TQ2_T         = 165,
         LLAMA_FTYPE_MOSTLY_TQP5          = 166, // except 1d tensors (pair trellis, group-128)
         LLAMA_FTYPE_MOSTLY_TQP6          = 167, // except 1d tensors (pair trellis, group-128)
+        LLAMA_FTYPE_MOSTLY_TQP7          = 168, // except 1d tensors (pair trellis, group-128)
 
         LLAMA_FTYPE_GUESSED = 1024, // not specified in the model file
     };

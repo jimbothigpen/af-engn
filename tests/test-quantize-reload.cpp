@@ -168,6 +168,7 @@ int main(int argc, char ** argv) {
     { LLAMA_FTYPE_MOSTLY_TQ2_T,   "TQ2_T",   GGML_TYPE_COUNT , 0.30 },
     { LLAMA_FTYPE_MOSTLY_TQP5,   "TQP5",   GGML_TYPE_COUNT , 0.25 },
     { LLAMA_FTYPE_MOSTLY_TQP6,   "TQP6",   GGML_TYPE_COUNT , 0.25 },
+    { LLAMA_FTYPE_MOSTLY_TQP7,   "TQP7",   GGML_TYPE_COUNT , 0.25 },
     };
     for (const auto & c : cases) {
         test_ftype(src, dir + "/out-" + c.name + ".gguf", c.ftype, c.name, c.row_scaled, c.max_nmse);

@@ -1,0 +1,97 @@
+#version 450
+
+#include "mul_mat_vec_base.glsl"
+#include "tqk6_lut.glsl"
+
+// Split high bit of 0x9e3779b1u via XOR (exact mod-2^32 identity for all 15-bit states)
+// to prevent Mesa RADV NIR nir_unsigned_upper_bound from truncating TQK6_LUT to 1266 entries (0x13c8).
+vec2 tqp7_pair(const uint s) {
+    const uint s15 = s & 0x7fffu;
+    const uint z = (s15 * 0x1e3779b1u) ^ ((s15 & 1u) << 31u);
+    return unpackHalf2x16(TQK6_LUT[z >> 21u]);
+}
+
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+
+FLOAT_TYPE temp[NUM_COLS][NUM_ROWS];
+
+void compute_outputs(uint first_row, uint num_rows) {
+    uint a_offset, b_offset, d_offset;
+    get_offsets(a_offset, b_offset, d_offset);
+    const uint nb = p.ncols / 128u;
+    const uint row_bytes = nb * 58u;
+    const uint tid = gl_LocalInvocationID.x;
+    const uint j16 = tid % 16u;
+
+    for (uint j = 0u; j < NUM_COLS; ++j) {
+        for (uint n = 0u; n < NUM_ROWS; ++n) {
+            temp[j][n] = FLOAT_TYPE(0);
+        }
+    }
+
+    for (uint i = tid / 16u; i < nb; i += gl_WorkGroupSize.x / 16u) {
+        for (uint n = 0u; n < num_rows; ++n) {
+            const uint block_offset = (a_offset / nb + first_row + n) * row_bytes + i * 58u;
+            const float d = unpackHalf2x16(uint(data_a[block_offset]) | (uint(data_a[block_offset + 1u]) << 8u)).x;
+
+            const uint t0 = 4u * j16 + 0u;
+            const uint off0 = (63u - t0) * 7u;
+            const uint i00 = off0 >> 3u;
+            const uint i01 = (i00 + 1u) % 56u;
+            const uint i02 = (i00 + 2u) % 56u;
+            const uint w0 = uint(data_a[block_offset + 2u + i00]) | (uint(data_a[block_offset + 2u + i01]) << 8u) | (uint(data_a[block_offset + 2u + i02]) << 16u);
+            const uint s0 = (w0 >> (off0 & 7u)) & 0xffffu;
+            const vec2 v0 = tqp7_pair(s0);
+
+            const uint t1 = 4u * j16 + 1u;
+            const uint off1 = (63u - t1) * 7u;
+            const uint i10 = off1 >> 3u;
+            const uint i11 = (i10 + 1u) % 56u;
+            const uint i12 = (i10 + 2u) % 56u;
+            const uint w1 = uint(data_a[block_offset + 2u + i10]) | (uint(data_a[block_offset + 2u + i11]) << 8u) | (uint(data_a[block_offset + 2u + i12]) << 16u);
+            const uint s1 = (w1 >> (off1 & 7u)) & 0xffffu;
+            const vec2 v1 = tqp7_pair(s1);
+
+            const uint t2 = 4u * j16 + 2u;
+            const uint off2 = (63u - t2) * 7u;
+            const uint i20 = off2 >> 3u;
+            const uint i21 = (i20 + 1u) % 56u;
+            const uint i22 = (i20 + 2u) % 56u;
+            const uint w2 = uint(data_a[block_offset + 2u + i20]) | (uint(data_a[block_offset + 2u + i21]) << 8u) | (uint(data_a[block_offset + 2u + i22]) << 16u);
+            const uint s2 = (w2 >> (off2 & 7u)) & 0xffffu;
+            const vec2 v2 = tqp7_pair(s2);
+
+            const uint t3 = 4u * j16 + 3u;
+            const uint off3 = (63u - t3) * 7u;
+            const uint i30 = off3 >> 3u;
+            const uint i31 = (i30 + 1u) % 56u;
+            const uint i32 = (i30 + 2u) % 56u;
+            const uint w3 = uint(data_a[block_offset + 2u + i30]) | (uint(data_a[block_offset + 2u + i31]) << 8u) | (uint(data_a[block_offset + 2u + i32]) << 16u);
+            const uint s3 = (w3 >> (off3 & 7u)) & 0xffffu;
+            const vec2 v3 = tqp7_pair(s3);
+
+            for (uint j = 0u; j < NUM_COLS; ++j) {
+                const uint base = j * p.batch_stride_b + b_offset + i * 128u + 8u * j16;
+                FLOAT_TYPE acc = FLOAT_TYPE(0);
+                acc = fma(FLOAT_TYPE(data_b[base + 0u]), FLOAT_TYPE(v0.x), acc);
+                acc = fma(FLOAT_TYPE(data_b[base + 1u]), FLOAT_TYPE(v0.y), acc);
+                acc = fma(FLOAT_TYPE(data_b[base + 2u]), FLOAT_TYPE(v1.x), acc);
+                acc = fma(FLOAT_TYPE(data_b[base + 3u]), FLOAT_TYPE(v1.y), acc);
+                acc = fma(FLOAT_TYPE(data_b[base + 4u]), FLOAT_TYPE(v2.x), acc);
+                acc = fma(FLOAT_TYPE(data_b[base + 5u]), FLOAT_TYPE(v2.y), acc);
+                acc = fma(FLOAT_TYPE(data_b[base + 6u]), FLOAT_TYPE(v3.x), acc);
+                acc = fma(FLOAT_TYPE(data_b[base + 7u]), FLOAT_TYPE(v3.y), acc);
+                temp[j][n] = fma(FLOAT_TYPE(d), acc, temp[j][n]);
+            }
+        }
+    }
+    reduce_result(temp, d_offset, first_row, num_rows, tid);
+}
+
+void main() {
+    const uint first_row = NUM_ROWS * (gl_WorkGroupID.x + gl_NumWorkGroups.x * gl_WorkGroupID.z);
+    if (first_row >= p.stride_d) {
+        return;
+    }
+    compute_outputs(first_row, min(NUM_ROWS, p.stride_d - first_row));
+}

@@ -85,6 +85,7 @@ static const std::vector<quant_option> QUANT_OPTIONS = {
     { "TQ2_T", LLAMA_FTYPE_MOSTLY_TQ2_T, " 2.125 bpw trellis quantization (group 128)", },
     { "TQP5", LLAMA_FTYPE_MOSTLY_TQP5, " 2.625 bpw pair trellis quantization (group 128)", },
     { "TQP6", LLAMA_FTYPE_MOSTLY_TQP6, " 3.125 bpw pair trellis quantization (group 128)", },
+    { "TQP7", LLAMA_FTYPE_MOSTLY_TQP7, " 3.625 bpw pair trellis quantization (group 128)", },
     { "IQ3_KS", LLAMA_FTYPE_MOSTLY_IQ3_KS, " 3.19 bpw non-linear quantization plus row scale", },
     { "IQ2_K",    LLAMA_FTYPE_MOSTLY_IQ2_K,    " 2.38 bpw non-linear quantization", },
     { "IQ3_K",    LLAMA_FTYPE_MOSTLY_IQ3_K,    " 3.43 bpw non-linear quantization", },

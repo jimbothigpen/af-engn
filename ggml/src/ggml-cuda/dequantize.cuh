@@ -364,6 +364,19 @@ static __device__ __forceinline__ float tqp6_value(const void * row, int64_t i) 
     return __half2float(b.d) * __half2float(__ushort_as_half(tqk6_lut_f16[2u*idx + m]));
 }
 
+static __device__ __forceinline__ float tqp7_value(const void * row, int64_t i) {
+    const block_tqp7 & b = ((const block_tqp7 *) row)[i / QK_TQP];
+    const uint32_t e = (uint32_t)(i % QK_TQP);
+    const uint32_t t = e >> 1;
+    const uint32_t m = e & 1u;
+    const uint32_t off = (63u - t) * 7u;
+    const uint32_t i0 = off >> 3;
+    const uint32_t w = (uint32_t)b.qs[i0] | ((uint32_t)b.qs[(i0 + 1u)%56u] << 8) | ((uint32_t)b.qs[(i0 + 2u)%56u] << 16);
+    const uint32_t s = (w >> (off & 7u)) & 0xffffu;
+    const uint32_t idx = ((s & 0x7fffu) * 0x9e3779b1u) >> 21;
+    return __half2float(b.d) * __half2float(__ushort_as_half(tqk6_lut_f16[2u*idx + m]));
+}
+
 static __device__ __forceinline__ float iq3_ks_value(const void * row, int64_t i) {
     const block_iq3_ks & b = ((const block_iq3_ks *) ((const char *) row + sizeof(half)))[i / QK_K];
     const int e = (int)(i % QK_K);

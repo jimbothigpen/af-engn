@@ -7614,6 +7614,7 @@ class GGMLQuantizationType(IntEnum):
     TQ2_T   = 1046
     TQP5    = 1047
     TQP6    = 1048
+    TQP7    = 1049
 
 
 class ExpertGatingFuncType(IntEnum):
@@ -7697,6 +7698,7 @@ class LlamaFileType(IntEnum):
     MOSTLY_TQ2_T         = 165
     MOSTLY_TQP5          = 166
     MOSTLY_TQP6          = 167
+    MOSTLY_TQP7          = 168
 
     GUESSED              = 1024  # not specified in the model file
 
@@ -7918,6 +7920,7 @@ GGML_QUANT_SIZES: dict[GGMLQuantizationType, tuple[int, int]] = {
     GGMLQuantizationType.TQ2_T:   (128, 34),
     GGMLQuantizationType.TQP5:    (128, 42),
     GGMLQuantizationType.TQP6:    (128, 50),
+    GGMLQuantizationType.TQP7:    (128, 58),
 }
 
 GGML_ROW_META_SIZES: dict[GGMLQuantizationType, int] = {

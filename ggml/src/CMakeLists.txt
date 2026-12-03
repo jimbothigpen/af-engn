@@ -243,6 +243,8 @@ ggml-tqp5-encoder.cpp
 ggml-tqp5-encoder.h
 ggml-tqp6-encoder.cpp
 ggml-tqp6-encoder.h
+ggml-tqp7-encoder.cpp
+ggml-tqp7-encoder.h
 ggml-tqk6-lut.h
 ggml-iq4-kss-encoder.h
             ggml-iq3-k-encoder.cpp

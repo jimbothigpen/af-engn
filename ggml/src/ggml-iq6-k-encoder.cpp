@@ -307,7 +307,7 @@ size_t ggml_quantize_iq6_k_scalar(const float * src, void * dst, int64_t nrows, 
     for (int64_t r = 0; r < nrows; ++r) {
         const float * x = src + r * n_per_row;
         char * y = (char *)dst + r * row_size;
-        const float * qw = imatrix ? imatrix + r * n_per_row : nullptr;
+        const float * qw = imatrix;
         quantize_row_iq6_k_impl(x, y, n_per_row, qw, values, values + 64);
     }
     return nrows * row_size;

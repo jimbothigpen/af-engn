@@ -1247,6 +1247,7 @@ static bool cuda_custom_scalar_supports_skipped_ids(ggml_type type) {
         case GGML_TYPE_TQ2_T:
         case GGML_TYPE_TQP5:
         case GGML_TYPE_TQP6:
+        case GGML_TYPE_TQP7:
             return true;
         default:
             return false;
@@ -12074,7 +12075,7 @@ static const ggml_type all_types[] = {
     GGML_TYPE_TQ1_0,
     GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S,
     GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ1_S, GGML_TYPE_IQ1_M,
-    GGML_TYPE_IQ4_NL, GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_XS, GGML_TYPE_IQ4_K, GGML_TYPE_IQ2_K, GGML_TYPE_IQ2_KS, GGML_TYPE_IQ3_KS, GGML_TYPE_IQ4_KS, GGML_TYPE_IQ4_KSS, GGML_TYPE_IQ5_KS, GGML_TYPE_IQ1_KT, GGML_TYPE_IQ2_KT, GGML_TYPE_IQ3_KT, GGML_TYPE_IQ4_KT, GGML_TYPE_IQ2_KL, GGML_TYPE_IQ1_BN, GGML_TYPE_IQ2_BN, GGML_TYPE_Q6_0, GGML_TYPE_PQ2_0, GGML_TYPE_PTQ1_0, GGML_TYPE_TQK6, GGML_TYPE_TQK7, GGML_TYPE_TQ2_T, GGML_TYPE_TQP5, GGML_TYPE_TQP6, GGML_TYPE_IQ3_K, GGML_TYPE_IQ5_K, GGML_TYPE_IQ6_K,
+    GGML_TYPE_IQ4_NL, GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_XS, GGML_TYPE_IQ4_K, GGML_TYPE_IQ2_K, GGML_TYPE_IQ2_KS, GGML_TYPE_IQ3_KS, GGML_TYPE_IQ4_KS, GGML_TYPE_IQ4_KSS, GGML_TYPE_IQ5_KS, GGML_TYPE_IQ1_KT, GGML_TYPE_IQ2_KT, GGML_TYPE_IQ3_KT, GGML_TYPE_IQ4_KT, GGML_TYPE_IQ2_KL, GGML_TYPE_IQ1_BN, GGML_TYPE_IQ2_BN, GGML_TYPE_Q6_0, GGML_TYPE_PQ2_0, GGML_TYPE_PTQ1_0, GGML_TYPE_TQK6, GGML_TYPE_TQK7, GGML_TYPE_TQ2_T, GGML_TYPE_TQP5, GGML_TYPE_TQP6, GGML_TYPE_TQP7, GGML_TYPE_IQ3_K, GGML_TYPE_IQ5_K, GGML_TYPE_IQ6_K,
 };
 
 static const ggml_type base_types[] = {
@@ -12089,7 +12090,7 @@ static const ggml_type base_types[] = {
     GGML_TYPE_F8_E4M3,
     GGML_TYPE_IQ2_XXS,
     GGML_TYPE_IQ4_K,
-    GGML_TYPE_IQ2_K, GGML_TYPE_IQ2_KS, GGML_TYPE_IQ3_KS, GGML_TYPE_IQ4_KS, GGML_TYPE_IQ4_KSS, GGML_TYPE_IQ5_KS, GGML_TYPE_IQ1_KT, GGML_TYPE_IQ2_KT, GGML_TYPE_IQ3_KT, GGML_TYPE_IQ4_KT, GGML_TYPE_IQ2_KL, GGML_TYPE_IQ1_BN, GGML_TYPE_IQ2_BN, GGML_TYPE_Q6_0, GGML_TYPE_PQ2_0, GGML_TYPE_PTQ1_0, GGML_TYPE_TQK6, GGML_TYPE_TQK7, GGML_TYPE_TQ2_T, GGML_TYPE_TQP5, GGML_TYPE_TQP6,
+    GGML_TYPE_IQ2_K, GGML_TYPE_IQ2_KS, GGML_TYPE_IQ3_KS, GGML_TYPE_IQ4_KS, GGML_TYPE_IQ4_KSS, GGML_TYPE_IQ5_KS, GGML_TYPE_IQ1_KT, GGML_TYPE_IQ2_KT, GGML_TYPE_IQ3_KT, GGML_TYPE_IQ4_KT, GGML_TYPE_IQ2_KL, GGML_TYPE_IQ1_BN, GGML_TYPE_IQ2_BN, GGML_TYPE_Q6_0, GGML_TYPE_PQ2_0, GGML_TYPE_PTQ1_0, GGML_TYPE_TQK6, GGML_TYPE_TQK7, GGML_TYPE_TQ2_T, GGML_TYPE_TQP5, GGML_TYPE_TQP6, GGML_TYPE_TQP7,
     GGML_TYPE_IQ3_K,
     GGML_TYPE_IQ5_K,
     GGML_TYPE_IQ6_K
@@ -12446,6 +12447,8 @@ for (int k : {256, 512}) {
             test_cases.emplace_back(new test_mul_mat_id_dup(GGML_TYPE_TQP5, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, false));
             test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_TQP6, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, true));
             test_cases.emplace_back(new test_mul_mat_id_dup(GGML_TYPE_TQP6, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, false));
+            test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_TQP7, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, true));
+            test_cases.emplace_back(new test_mul_mat_id_dup(GGML_TYPE_TQP7, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, false));
     }
 }
     for (int n : {64, 128, 192, 256, 320, 384, 448, 512, 1024, 2048}) {
@@ -12464,6 +12467,7 @@ for (int k : {256, 512}) {
             test_cases.emplace_back(new test_get_rows(GGML_TYPE_TQ2_T, n, 5, 4, 7, 2, v, true));
             test_cases.emplace_back(new test_get_rows(GGML_TYPE_TQP5, n, 5, 4, 7, 2, v, true));
             test_cases.emplace_back(new test_get_rows(GGML_TYPE_TQP6, n, 5, 4, 7, 2, v, true));
+            test_cases.emplace_back(new test_get_rows(GGML_TYPE_TQP7, n, 5, 4, 7, 2, v, true));
         }
     }
 

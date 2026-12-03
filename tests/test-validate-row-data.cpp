@@ -37,6 +37,7 @@ GGML_TYPE_TQK7,
 GGML_TYPE_TQ2_T,
 GGML_TYPE_TQP5,
 GGML_TYPE_TQP6,
+GGML_TYPE_TQP7,
 };
 
 static void set_row_scale(std::vector<uint8_t> & buf, size_t row, size_t row_size, int64_t meta, uint32_t bits) {
