@@ -287,11 +287,20 @@ static std::vector<float> tensor_to_float(const ggml_tensor * t) {
     size_t bs = ggml_blck_size(t->type);
     std::vector<float> vq(ggml_blck_size(t->type));
     bool uses_type_conversion = ggml_is_quantized(t->type) || ggml_needs_scale(t->type);
+    const bool row_meta = ggml_row_meta_size(t->type) != 0;
 
     // access elements by index to avoid gaps in views
     for (int64_t i3 = 0; i3 < t->ne[3]; i3++) {
         for (int64_t i2 = 0; i2 < t->ne[2]; i2++) {
             for (int64_t i1 = 0; i1 < t->ne[1]; i1++) {
+                if (row_meta) {
+                    // row-scaled types carry a per-row metadata prefix: decode whole rows
+                    const size_t i = i3*t->nb[3] + i2*t->nb[2] + i1*t->nb[1];
+                    std::vector<float> vr(t->ne[0]);
+                    tt->to_float(&buf[i], vr.data(), t->ne[0]);
+                    tv.insert(tv.end(), vr.begin(), vr.end());
+                    continue;
+                }
                 for (int64_t i0 = 0; i0 < t->ne[0]; i0 += bs) {
                     size_t i = i3*t->nb[3] + i2*t->nb[2] + i1*t->nb[1] + i0/bs*t->nb[0];
                     if (t->type == GGML_TYPE_F16) {
@@ -1248,6 +1257,7 @@ static bool cuda_custom_scalar_supports_skipped_ids(ggml_type type) {
         case GGML_TYPE_TQP5:
         case GGML_TYPE_TQP6:
         case GGML_TYPE_TQP7:
+        case GGML_TYPE_NVFP4_KS:
             return true;
         default:
             return false;
@@ -12066,7 +12076,7 @@ static const ggml_type all_types[] = {
     GGML_TYPE_Q8_0,
     GGML_TYPE_Q1_0,
     GGML_TYPE_Q2_0,
-    GGML_TYPE_MXFP4, GGML_TYPE_NVFP4,
+    GGML_TYPE_MXFP4, GGML_TYPE_NVFP4, GGML_TYPE_NVFP4_KS,
     GGML_TYPE_F8_E4M3,
     GGML_TYPE_Q2_K, GGML_TYPE_Q3_K,
     GGML_TYPE_Q4_K, GGML_TYPE_Q5_K,
@@ -12430,7 +12440,9 @@ for (int k : {256, 512}) {
             test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_IQ1_BN, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, true));
             test_cases.emplace_back(new test_mul_mat_id_dup(GGML_TYPE_IQ1_BN, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, false));
             test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_IQ2_BN, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, true));
+            test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_NVFP4_KS, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, true));
             test_cases.emplace_back(new test_mul_mat_id_dup(GGML_TYPE_IQ2_BN, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, false));
+            test_cases.emplace_back(new test_mul_mat_id_dup(GGML_TYPE_NVFP4_KS, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, false));
             test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q6_0, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, true));
             test_cases.emplace_back(new test_mul_mat_id_dup(GGML_TYPE_Q6_0, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, false));
             test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_PQ2_0, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, true));
@@ -12455,6 +12467,7 @@ for (int k : {256, 512}) {
         for (bool v : {false, true}) {
             test_cases.emplace_back(new test_get_rows(GGML_TYPE_IQ1_BN, n, 5, 4, 7, 2, v, true));
             test_cases.emplace_back(new test_get_rows(GGML_TYPE_IQ2_BN, n, 5, 4, 7, 2, v, true));
+            test_cases.emplace_back(new test_get_rows(GGML_TYPE_NVFP4_KS, n, 5, 4, 7, 2, v, true));
             test_cases.emplace_back(new test_get_rows(GGML_TYPE_Q6_0, n, 5, 4, 7, 2, v, true));
         }
     }

@@ -685,10 +685,18 @@ static void ggml_vk_create_pipeline_func(vk_device& device, vk_pipeline& pipelin
     // Patch SPIR-V to enable supported FP16 float controls, avoiding the need
     // for separate shader variants.
     std::vector<uint32_t> spirv;
-    if (device->float_controls_rte_fp16 || device->float_controls_denorm_preserve_fp16) {
-        const uint32_t* spv_words = reinterpret_cast<const uint32_t *>(spv_data);
-        size_t word_count = spv_size / sizeof(uint32_t);
-        spirv.assign(spv_words, spv_words + word_count);
+    const bool nvfp4_ks = pipeline->name.find("_nvfp4_ks") != std::string::npos;
+    if (nvfp4_ks) {
+        GGML_ASSERT(device->float_controls_rte_fp32 && device->float_controls_denorm_preserve_fp32);
+    }
+    const bool rte32 = nvfp4_ks && device->float_controls_rte_fp32;
+    const bool denorm32 = nvfp4_ks && device->float_controls_denorm_preserve_fp32;
+    const bool want_rte = device->float_controls_rte_fp16 || rte32;
+    const bool want_denorm = device->float_controls_denorm_preserve_fp16 || denorm32;
+    if (want_rte || want_denorm) {
+        GGML_ASSERT(spv_size % sizeof(uint32_t) == 0);
+        spirv.resize(spv_size / sizeof(uint32_t));
+        memcpy(spirv.data(), spv_data, spv_size);
 
         // Find insertion points respecting SPIR-V layout order:
         //   Header(5) -> OpCapability -> OpExtension -> ... -> OpEntryPoint -> OpExecutionMode -> ...
@@ -721,17 +729,22 @@ static void ggml_vk_create_pipeline_func(vk_device& device, vk_pipeline& pipelin
         }
 
         // Insert from latest position first so earlier indices stay valid.
+        // Each width needs its own execution mode; 32-bit controls are required
+        // so subnormal FP32 row-scale intermediates are not flushed to zero.
 
-        if (device->float_controls_rte_fp16) {
-            // OpExecutionMode %entrypoint RoundingModeRTE 16
-            uint32_t exec_mode[] = { (4u << spv::WordCountShift) | spv::OpExecutionMode, entry_point_id, spv::ExecutionModeRoundingModeRTE, 16 };
-            spirv.insert(spirv.begin() + exec_insert_pos, std::begin(exec_mode), std::end(exec_mode));
-        }
-
-        if (device->float_controls_denorm_preserve_fp16) {
-            // OpExecutionMode %entrypoint DenormPreserve 16
-            uint32_t exec_mode[] = { (4u << spv::WordCountShift) | spv::OpExecutionMode, entry_point_id, spv::ExecutionModeDenormPreserve, 16 };
-            spirv.insert(spirv.begin() + exec_insert_pos, std::begin(exec_mode), std::end(exec_mode));
+        for (uint32_t width : { 16u, 32u }) {
+            const bool rte = width == 16 ? device->float_controls_rte_fp16 : rte32;
+            const bool denorm = width == 16 ? device->float_controls_denorm_preserve_fp16 : denorm32;
+            if (rte) {
+                // OpExecutionMode %entrypoint RoundingModeRTE <width>
+                uint32_t exec_mode[] = { (4u << spv::WordCountShift) | spv::OpExecutionMode, entry_point_id, spv::ExecutionModeRoundingModeRTE, width };
+                spirv.insert(spirv.begin() + exec_insert_pos, std::begin(exec_mode), std::end(exec_mode));
+            }
+            if (denorm) {
+                // OpExecutionMode %entrypoint DenormPreserve <width>
+                uint32_t exec_mode[] = { (4u << spv::WordCountShift) | spv::OpExecutionMode, entry_point_id, spv::ExecutionModeDenormPreserve, width };
+                spirv.insert(spirv.begin() + exec_insert_pos, std::begin(exec_mode), std::end(exec_mode));
+            }
         }
 
         // OpExtension "SPV_KHR_float_controls"
@@ -742,13 +755,13 @@ static void ggml_vk_create_pipeline_func(vk_device& device, vk_pipeline& pipelin
         memcpy(&extension[1], ext_str, sizeof(ext_str));
         spirv.insert(spirv.begin() + ext_insert_pos, extension.begin(), extension.end());
 
-        if (device->float_controls_rte_fp16) {
+        if (want_rte) {
             // OpCapability RoundingModeRTE
             uint32_t capability[] = { (2u << spv::WordCountShift) | spv::OpCapability, spv::CapabilityRoundingModeRTE };
             spirv.insert(spirv.begin() + cap_insert_pos, std::begin(capability), std::end(capability));
         }
 
-        if (device->float_controls_denorm_preserve_fp16) {
+        if (want_denorm) {
             // OpCapability DenormPreserve
             uint32_t capability[] = { (2u << spv::WordCountShift) | spv::OpCapability, spv::CapabilityDenormPreserve };
             spirv.insert(spirv.begin() + cap_insert_pos, std::begin(capability), std::end(capability));
@@ -3563,6 +3576,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_IQ2_KL][i],  "mul_mat_vec_iq2_kl_f32_f32",  arr_dmmv_iq2_kl_f32_f32_len[reduc16],  arr_dmmv_iq2_kl_f32_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_IQ1_BN][i],  "mul_mat_vec_iq1_bn_f32_f32",  arr_dmmv_iq1_bn_f32_f32_len[reduc16],  arr_dmmv_iq1_bn_f32_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_IQ2_BN][i],  "mul_mat_vec_iq2_bn_f32_f32",  arr_dmmv_iq2_bn_f32_f32_len[reduc16],  arr_dmmv_iq2_bn_f32_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
+            ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_NVFP4_KS][i], "mul_mat_vec_nvfp4_ks_f32_f32", arr_dmmv_nvfp4_ks_f32_f32_len[reduc16], arr_dmmv_nvfp4_ks_f32_f32_data[reduc16], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_Q6_0][i],  "mul_mat_vec_q6_0_f32_f32",  arr_dmmv_q6_0_f32_f32_len[reduc16],  arr_dmmv_q6_0_f32_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_PQ2_0][i],  "mul_mat_vec_pq2_0_f32_f32",  arr_dmmv_pq2_0_f32_f32_len[reduc16],  arr_dmmv_pq2_0_f32_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_PTQ1_0][i], "mul_mat_vec_ptq1_0_f32_f32", arr_dmmv_ptq1_0_f32_f32_len[reduc16], arr_dmmv_ptq1_0_f32_f32_data[reduc16], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
@@ -3619,6 +3633,7 @@ ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][
 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_IQ2_KL][i],  "mul_mat_vec_iq2_kl_f16_f32",  arr_dmmv_iq2_kl_f16_f32_len[reduc16],  arr_dmmv_iq2_kl_f16_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_IQ1_BN][i],  "mul_mat_vec_iq1_bn_f16_f32",  arr_dmmv_iq1_bn_f16_f32_len[reduc16],  arr_dmmv_iq1_bn_f16_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_IQ2_BN][i],  "mul_mat_vec_iq2_bn_f16_f32",  arr_dmmv_iq2_bn_f16_f32_len[reduc16],  arr_dmmv_iq2_bn_f16_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
+            ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_NVFP4_KS][i], "mul_mat_vec_nvfp4_ks_f16_f32", arr_dmmv_nvfp4_ks_f16_f32_len[reduc16], arr_dmmv_nvfp4_ks_f16_f32_data[reduc16], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_Q6_0][i],  "mul_mat_vec_q6_0_f16_f32",  arr_dmmv_q6_0_f16_f32_len[reduc16],  arr_dmmv_q6_0_f16_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_PQ2_0][i],  "mul_mat_vec_pq2_0_f16_f32",  arr_dmmv_pq2_0_f16_f32_len[reduc16],  arr_dmmv_pq2_0_f16_f32_data[reduc16],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_PTQ1_0][i], "mul_mat_vec_ptq1_0_f16_f32", arr_dmmv_ptq1_0_f16_f32_len[reduc16], arr_dmmv_ptq1_0_f16_f32_data[reduc16], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq, i+1}, 1, true, use_subgroups16, force_subgroup_size16);
@@ -3721,6 +3736,7 @@ ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_f32[w][G
 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_f32[w][GGML_TYPE_IQ2_KL],  "mul_mat_vec_id_iq2_kl_f32",  arr_dmmv_id_iq2_kl_f32_f32_len[reduc16],  arr_dmmv_id_iq2_kl_f32_f32_data[reduc16],  "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq}, 1, true, use_subgroups16, force_subgroup_size16);
 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_f32[w][GGML_TYPE_IQ1_BN],  "mul_mat_vec_id_iq1_bn_f32",  arr_dmmv_id_iq1_bn_f32_f32_len[reduc16],  arr_dmmv_id_iq1_bn_f32_f32_data[reduc16],  "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq}, 1, true, use_subgroups16, force_subgroup_size16);
 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_f32[w][GGML_TYPE_IQ2_BN],  "mul_mat_vec_id_iq2_bn_f32",  arr_dmmv_id_iq2_bn_f32_f32_len[reduc16],  arr_dmmv_id_iq2_bn_f32_f32_data[reduc16],  "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq}, 1, true, use_subgroups16, force_subgroup_size16);
+        ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_f32[w][GGML_TYPE_NVFP4_KS], "mul_mat_vec_id_nvfp4_ks_f32", arr_dmmv_id_nvfp4_ks_f32_f32_len[reduc16], arr_dmmv_id_nvfp4_ks_f32_f32_data[reduc16], "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq}, 1, true, use_subgroups16, force_subgroup_size16);
 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_f32[w][GGML_TYPE_Q6_0],  "mul_mat_vec_id_q6_0_f32",  arr_dmmv_id_q6_0_f32_f32_len[reduc16],  arr_dmmv_id_q6_0_f32_f32_data[reduc16],  "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq}, 1, true, use_subgroups16, force_subgroup_size16);
 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_f32[w][GGML_TYPE_PQ2_0],  "mul_mat_vec_id_pq2_0_f32",  arr_dmmv_id_pq2_0_f32_f32_len[reduc16],  arr_dmmv_id_pq2_0_f32_f32_data[reduc16],  "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq}, 1, true, use_subgroups16, force_subgroup_size16);
         ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_f32[w][GGML_TYPE_PTQ1_0], "mul_mat_vec_id_ptq1_0_f32", arr_dmmv_id_ptq1_0_f32_f32_len[reduc16], arr_dmmv_id_ptq1_0_f32_f32_data[reduc16], "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {rm_iq, 1, 1}, {wg_size_subgroup16, rm_iq}, 1, true, use_subgroups16, force_subgroup_size16);
@@ -3830,6 +3846,7 @@ ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_PQ2_0],   "de
     ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_IQ4_NL],  "dequant_iq4_nl",  dequant_iq4_nl_len,  dequant_iq4_nl_data,  "main", 2, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_MXFP4],   "dequant_mxfp4",   dequant_mxfp4_len,   dequant_mxfp4_data,   "main", 2, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_NVFP4],   "dequant_nvfp4",   dequant_nvfp4_len,   dequant_nvfp4_data,   "main", 2, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_NVFP4_KS], "dequant_nvfp4_ks", dequant_nvfp4_ks_len, dequant_nvfp4_ks_data, "main", 2, 5 * sizeof(uint32_t), {256 * 64, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_F8_E4M3],   "dequant_f8_e4m3",   dequant_f8_e4m3_len,   dequant_f8_e4m3_data,   "main", 2, 5 * sizeof(uint32_t), {256, 1, 1}, {}, 1);
 
     // get_rows
@@ -3887,6 +3904,7 @@ ggml_vk_create_pipeline(device, device->pipeline_get_rows[GGML_TYPE_PQ2_0],  "ge
     ggml_vk_create_pipeline(device, device->pipeline_get_rows[GGML_TYPE_IQ6_K],   "get_rows_iq6_k",   get_rows_iq6_k_len,   get_rows_iq6_k_data,   "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_get_rows[GGML_TYPE_MXFP4],   "get_rows_mxfp4",   get_rows_mxfp4_len,   get_rows_mxfp4_data,   "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_get_rows[GGML_TYPE_NVFP4],   "get_rows_nvfp4",   get_rows_nvfp4_len,   get_rows_nvfp4_data,   "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_get_rows[GGML_TYPE_NVFP4_KS], "get_rows_nvfp4_ks", get_rows_nvfp4_ks_len, get_rows_nvfp4_ks_data, "main", 3, sizeof(vk_op_binary_push_constants), {512, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_get_rows[GGML_TYPE_F8_E4M3],   "get_rows_f8_e4m3",   get_rows_f8_e4m3_len,   get_rows_f8_e4m3_data,   "main", 3, sizeof(vk_op_binary_push_constants), { 512, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_get_rows[GGML_TYPE_I32],     "get_rows_i32",     get_rows_i32_len,     get_rows_i32_data,     "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
 
@@ -3944,6 +3962,7 @@ ggml_vk_create_pipeline(device, device->pipeline_get_rows_f32[GGML_TYPE_PQ2_0], 
     ggml_vk_create_pipeline(device, device->pipeline_get_rows_f32[GGML_TYPE_IQ6_K],   "get_rows_iq6_k_f32",   get_rows_iq6_k_f32_len,   get_rows_iq6_k_f32_data,   "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_get_rows_f32[GGML_TYPE_MXFP4],   "get_rows_mxfp4_f32",   get_rows_mxfp4_f32_len,   get_rows_mxfp4_f32_data,   "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_get_rows_f32[GGML_TYPE_NVFP4],   "get_rows_nvfp4_f32",   get_rows_nvfp4_f32_len,   get_rows_nvfp4_f32_data,   "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_get_rows_f32[GGML_TYPE_NVFP4_KS], "get_rows_nvfp4_ks_f32", get_rows_nvfp4_ks_f32_len, get_rows_nvfp4_ks_f32_data, "main", 3, sizeof(vk_op_binary_push_constants), {512, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_get_rows_f32[GGML_TYPE_F8_E4M3],   "get_rows_f8_e4m3_f32",   get_rows_f8_e4m3_f32_len,   get_rows_f8_e4m3_f32_data,   "main", 3, sizeof(vk_op_binary_push_constants), { 512, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_get_rows_back_f32, "get_rows_back_f32", get_rows_back_f32_len, get_rows_back_f32_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1, true);
 
@@ -5225,6 +5244,17 @@ vk_device ggml_vk_get_device(size_t idx) {
         }
         device->float_controls_rte_fp16 = vk12_props.shaderRoundingModeRTEFloat16;
         device->float_controls_denorm_preserve_fp16 = vk12_props.shaderDenormPreserveFloat16;
+
+        // FP32 controls are requested independently and only used for shaders that
+        // need gradual FP32 underflow. Reject NONE independence (modes are coupled).
+        device->float_controls_rte_fp32 =
+            vk12_props.shaderRoundingModeRTEFloat32 &&
+            (vk12_props.roundingModeIndependence == vk::ShaderFloatControlsIndependence::eAll ||
+             vk12_props.roundingModeIndependence == vk::ShaderFloatControlsIndependence::e32BitOnly);
+        device->float_controls_denorm_preserve_fp32 =
+            vk12_props.shaderDenormPreserveFloat32 &&
+            (vk12_props.denormBehaviorIndependence == vk::ShaderFloatControlsIndependence::eAll ||
+             vk12_props.denormBehaviorIndependence == vk::ShaderFloatControlsIndependence::e32BitOnly);
 
         device->subgroup_basic = (vk11_props.subgroupSupportedStages & vk::ShaderStageFlagBits::eCompute) &&
                                  (vk11_props.subgroupSupportedOperations & vk::SubgroupFeatureFlagBits::eBasic);
@@ -6653,6 +6683,7 @@ static bool ggml_vk_is_custom_scalar_quant(ggml_type type) {
         case GGML_TYPE_TQP5:
 case GGML_TYPE_TQP6:
 case GGML_TYPE_TQP7:
+        case GGML_TYPE_NVFP4_KS:
             return true;
         default:
             return false;
@@ -6764,6 +6795,7 @@ case GGML_TYPE_IQ4_KT:
 case GGML_TYPE_IQ2_KL:
 case GGML_TYPE_IQ1_BN:
 case GGML_TYPE_IQ2_BN:
+case GGML_TYPE_NVFP4_KS:
 case GGML_TYPE_Q6_0:
 case GGML_TYPE_PQ2_0:
         case GGML_TYPE_PTQ1_0:
@@ -6879,6 +6911,7 @@ case GGML_TYPE_IQ4_KT:
 case GGML_TYPE_IQ2_KL:
 case GGML_TYPE_IQ1_BN:
 case GGML_TYPE_IQ2_BN:
+case GGML_TYPE_NVFP4_KS:
 case GGML_TYPE_Q6_0:
 case GGML_TYPE_PQ2_0:
         case GGML_TYPE_PTQ1_0:
@@ -11893,7 +11926,7 @@ static void ggml_vk_op_f32(ggml_backend_vk_context * ctx, vk_context& subctx, co
 }
 
 void ggml_vk_get_rows(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
-    const uint32_t src0_type_size = (src0->type == GGML_TYPE_IQ2_KS || src0->type == GGML_TYPE_IQ3_KS || src0->type == GGML_TYPE_IQ4_KS || src0->type == GGML_TYPE_IQ4_KSS || src0->type == GGML_TYPE_IQ1_KT || src0->type == GGML_TYPE_IQ2_KT || src0->type == GGML_TYPE_IQ3_KT || src0->type == GGML_TYPE_IQ4_KT || src0->type == GGML_TYPE_IQ2_KL || src0->type == GGML_TYPE_IQ1_BN || src0->type == GGML_TYPE_IQ2_BN || src0->type == GGML_TYPE_Q6_0 || src0->type == GGML_TYPE_PQ2_0 || src0->type == GGML_TYPE_PTQ1_0 || src0->type == GGML_TYPE_TQK6 || src0->type == GGML_TYPE_TQK7 || src0->type == GGML_TYPE_TQ2_T || src0->type == GGML_TYPE_TQP5 || src0->type == GGML_TYPE_TQP6 || src0->type == GGML_TYPE_TQP7 || src0->type == GGML_TYPE_IQ5_KS) ? 1 : ggml_type_size(src0->type);
+    const uint32_t src0_type_size = (src0->type == GGML_TYPE_IQ2_KS || src0->type == GGML_TYPE_IQ3_KS || src0->type == GGML_TYPE_IQ4_KS || src0->type == GGML_TYPE_IQ4_KSS || src0->type == GGML_TYPE_IQ1_KT || src0->type == GGML_TYPE_IQ2_KT || src0->type == GGML_TYPE_IQ3_KT || src0->type == GGML_TYPE_IQ4_KT || src0->type == GGML_TYPE_IQ2_KL || src0->type == GGML_TYPE_IQ1_BN || src0->type == GGML_TYPE_IQ2_BN || src0->type == GGML_TYPE_Q6_0 || src0->type == GGML_TYPE_PQ2_0 || src0->type == GGML_TYPE_PTQ1_0 || src0->type == GGML_TYPE_TQK6 || src0->type == GGML_TYPE_TQK7 || src0->type == GGML_TYPE_TQ2_T || src0->type == GGML_TYPE_TQP5 || src0->type == GGML_TYPE_TQP6 || src0->type == GGML_TYPE_TQP7 || src0->type == GGML_TYPE_IQ5_KS || src0->type == GGML_TYPE_NVFP4_KS) ? 1 : ggml_type_size(src0->type);
     const uint32_t src1_type_size = ggml_type_size(src1->type);
     const uint32_t dst_type_size = ggml_type_size(dst->type);
 
@@ -17763,6 +17796,12 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
         }
     }
 
+    if ((op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID || op->op == GGML_OP_GET_ROWS) &&
+        op->src[0] && op->src[0]->type == GGML_TYPE_NVFP4_KS &&
+        (!device->float_controls_rte_fp32 || !device->float_controls_denorm_preserve_fp32)) {
+        return false;
+    }
+
     switch (op->op) {
         case GGML_OP_UNARY:
             switch (ggml_get_unary_op(op)) {
@@ -17817,6 +17856,9 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                 }
                 if (ggml_vk_is_custom_scalar_quant(src0_type) &&
                     (op->src[0]->ne[0] <= 0 || op->src[0]->ne[0] % ggml_blck_size(src0_type) != 0)) {
+                    return false;
+                }
+                if (op->src[0]->type == GGML_TYPE_NVFP4_KS && (op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID) && !ggml_is_contiguous(op->src[0])) {
                     return false;
                 }
                 if (ggml_vk_is_ported_iqk_quant(src0_type) && !ggml_is_contiguous(op->src[0])) {
@@ -17892,6 +17934,7 @@ case GGML_TYPE_TQP7:
                     case GGML_TYPE_IQ4_NL:
                     case GGML_TYPE_MXFP4:
                     case GGML_TYPE_NVFP4:
+                    case GGML_TYPE_NVFP4_KS:
                     case GGML_TYPE_TQ1_0:
                     case GGML_TYPE_TQ2_0:
                     case GGML_TYPE_F8_E4M3:
@@ -18032,6 +18075,7 @@ case GGML_TYPE_IQ2_K:
         case GGML_TYPE_IQ6_K:
                     case GGML_TYPE_MXFP4:
                     case GGML_TYPE_NVFP4:
+                    case GGML_TYPE_NVFP4_KS:
                     case GGML_TYPE_TQ1_0:
                     case GGML_TYPE_TQ2_0:
                     case GGML_TYPE_F8_E4M3:

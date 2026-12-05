@@ -48,6 +48,7 @@ DEFINE_GR_VAL_3(gr_val_iq3_kt, iq3_kt_value)
 DEFINE_GR_VAL_3(gr_val_iq4_kt, iq4_kt_value)
 DEFINE_GR_VAL_2(gr_val_iq1_bn, iq1_bn_value)
 DEFINE_GR_VAL_2(gr_val_iq2_bn, iq2_bn_value)
+DEFINE_GR_VAL_2(gr_val_nvfp4_ks, nvfp4_ks_value)
 DEFINE_GR_VAL_2(gr_val_q6_0,   q6_0_value)
 DEFINE_GR_VAL_2(gr_val_pq2_0,  pq2_0_value)
 DEFINE_GR_VAL_2(gr_val_ptq1_0, ptq1_0_value)
@@ -509,6 +510,10 @@ static void ggml_cuda_get_rows_switch_src0_type(
             break;
         case GGML_TYPE_IQ2_BN:
             launch_get_rows_custom_scalar<dst_t, gr_val_iq2_bn>(src0_d, src1_d, dst_d, ne00, QK_IQ2BN,
+                nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+            break;
+        case GGML_TYPE_NVFP4_KS:
+            launch_get_rows_custom_scalar<dst_t, gr_val_nvfp4_ks>(src0_d, src1_d, dst_d, ne00, QK_NVFP4,
                 nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
             break;
         case GGML_TYPE_Q6_0:

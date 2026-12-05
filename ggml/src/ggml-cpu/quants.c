@@ -644,6 +644,39 @@ void ggml_vec_dot_iq2_bn_q8_1(int n, float * GGML_RESTRICT s, size_t bs, const v
     *s = d * sumf;
 }
 
+static inline float nvfp4_ks_raw_ue4m3(uint8_t x) {
+    const int exp = (x >> 3) & 0xF;
+    const int man = x & 7;
+    if (exp == 0) {
+        return man*(1.0f/512.0f);
+    }
+    return ldexpf(1.0f + man/8.0f, exp - 7);
+}
+
+void ggml_vec_dot_nvfp4_ks_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    assert(n % QK_NVFP4 == 0);
+    assert(nrc == 1);
+    UNUSED(bs); UNUSED(bx); UNUSED(by); UNUSED(nrc);
+    float row_scale;
+    memcpy(&row_scale, vx, sizeof(row_scale));
+    const block_nvfp4 * x = (const block_nvfp4 *)((const char *)vx + sizeof(row_scale));
+    const block_q8_0  * y = (const block_q8_0  *)vy;
+    float sumf = 0;
+    for (int ib = 0; ib < n/QK_NVFP4; ++ib) {
+        for (int is = 0; is < QK_NVFP4/16; ++is) {
+            const block_q8_0 * yb = y + 2*ib + is/2;
+            const int8_t  * q8 = yb->qs + 16*(is%2);
+            const uint8_t * qs = x[ib].qs + 8*is;
+            int sumi = 0;
+            for (int j = 0; j < 8; ++j) {
+                sumi += q8[j]*kvalues_fp4[qs[j] & 0xf] + q8[j + 8]*kvalues_fp4[qs[j] >> 4];
+            }
+            sumf += GGML_FP16_TO_FP32(yb->d)*(row_scale*0.5f*nvfp4_ks_raw_ue4m3(x[ib].d[is]))*sumi;
+        }
+    }
+    *s = sumf;
+}
+
 void ggml_vec_dot_q6_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
     const int qk = QK6_0;
     assert(n % qk == 0);

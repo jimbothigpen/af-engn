@@ -255,6 +255,29 @@ static __device__ __forceinline__ float iq2_bn_value(const void * row, int64_t i
     return d * (float)(code - 1);
 }
 
+static __device__ __forceinline__ float nvfp4_ks_raw_ue4m3(uint8_t x) {
+    const int e = (x >> 3) & 0xf;
+    const int man = x & 0x7;
+    if (e == 0) {
+        return man * (1.0f/512.0f);
+    }
+    return ldexpf(1.0f + man/8.0f, e - 7);
+}
+
+static __device__ __forceinline__ float nvfp4_ks_value(const void * row, int64_t i) {
+    float row_prefix;
+    memcpy(&row_prefix, row, sizeof(row_prefix));
+    const block_nvfp4 * x = (const block_nvfp4 *)((const char *) row + sizeof(row_prefix)) + (i / QK_NVFP4);
+    const int in_block = (int)(i % QK_NVFP4);
+    const int is = in_block / 16;
+    const int r = in_block % 16;
+    const int j = r % 8;
+    const uint8_t q = x->qs[8*is + j];
+    const int code = r < 8 ? (q & 0xf) : (q >> 4);
+    const float d = (row_prefix * 0.5f) * nvfp4_ks_raw_ue4m3(x->d[is]);
+    return d * (float)kvalues_fp4[code];
+}
+
 static __device__ __forceinline__ float q6_0_value(const void * row, int64_t i) {
     const block_q6_0 * x = (const block_q6_0 *) row + (i / QK6_0);
     const int in_block = (int)(i % QK6_0);

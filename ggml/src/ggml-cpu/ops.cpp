@@ -5602,6 +5602,7 @@ void ggml_compute_forward_get_rows(
         case GGML_TYPE_IQ2_KL:
         case GGML_TYPE_IQ1_BN:
 case GGML_TYPE_IQ2_BN:
+case GGML_TYPE_NVFP4_KS:
         case GGML_TYPE_Q6_0:
         case GGML_TYPE_PQ2_0:
         case GGML_TYPE_PTQ1_0:

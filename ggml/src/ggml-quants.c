@@ -616,6 +616,36 @@ void dequantize_row_nvfp4(const block_nvfp4 * GGML_RESTRICT x, float * GGML_REST
     }
 }
 
+static inline float nvfp4_ks_raw_ue4m3(uint8_t x) {
+    const int exp = (x >> 3) & 0xF;
+    const int man = x & 7;
+    if (exp == 0) {
+        return man * (1.0f/512.0f);
+    }
+    return ldexpf(1.0f + man/8.0f, exp - 7);
+}
+
+void dequantize_row_nvfp4_ks(const void * vx, float * y, int64_t k) {
+    assert(k % QK_NVFP4 == 0);
+    const int64_t nb = k / QK_NVFP4;
+    float row_prefix;
+    memcpy(&row_prefix, vx, sizeof(row_prefix));
+    const float half = row_prefix * 0.5f;
+    const block_nvfp4 * x = (const block_nvfp4 *)((const char *)vx + 4);
+
+    for (int64_t ib = 0; ib < nb; ++ib) {
+        for (int is = 0; is < 4; ++is) {
+            const float d = half * nvfp4_ks_raw_ue4m3(x[ib].d[is]);
+            const uint8_t * qs = x[ib].qs + 8*is;
+            for (int j = 0; j < 8; ++j) {
+                y[j    ] = d * kvalues_fp4[qs[j] & 0xf];
+                y[j + 8] = d * kvalues_fp4[qs[j] >>  4];
+            }
+            y += 16;
+        }
+    }
+}
+
 void dequantize_row_f8_e4m3(const ggml_fp8_e4m3_t * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
     for (int64_t i = 0; i < k; ++i) {
         y[i] = ggml_f8_e4m3_to_fp32(x[i].bits);
@@ -6448,6 +6478,25 @@ bool ggml_validate_row_data_ne(enum ggml_type type, const void * data, size_t nb
             }
         }
         row += row_size;
+    }
+
+    if (type == GGML_TYPE_NVFP4_KS) {
+        const size_t n_blocks = (size_t) (n_per_row / 64);
+        const size_t ks_row_size = 4 + 36 * n_blocks;
+        const uint8_t * r = (const uint8_t *) data;
+        for (size_t i = 0; i < nrows; ++i) {
+            for (size_t ib = 0; ib < n_blocks; ++ib) {
+                for (int is = 0; is < 4; ++is) {
+                    const uint8_t s = r[4 + ib*36 + is];
+                    if (s > 126) {
+                        fprintf(stderr, "%s: invalid NVFP4_KS scale byte %u at row %zu block %zu group %d\n",
+                                __func__, (unsigned) s, i, ib, is);
+                        return false;
+                    }
+                }
+            }
+            r += ks_row_size;
+        }
     }
 
     return true;

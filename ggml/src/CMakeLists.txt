@@ -227,6 +227,8 @@ ggml-iq1-bn-encoder.cpp
 ggml-iq1-bn-encoder.h
 ggml-iq2-bn-encoder.cpp
 ggml-iq2-bn-encoder.h
+ggml-nvfp4-ks-encoder.cpp
+ggml-nvfp4-ks-encoder.h
 ggml-q6-0-encoder.cpp
 ggml-q6-0-encoder.h
 ggml-pq2-0-encoder.cpp

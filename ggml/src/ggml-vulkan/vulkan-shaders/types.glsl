@@ -1106,6 +1106,17 @@ uint32_t qs[4];
 #define A_TYPE_PACKED32 uint32_t
 #endif
 
+#define QUANT_K_NVFP4_KS 64
+#define QUANT_R_NVFP4_KS 1
+
+#if defined(DATA_A_NVFP4_KS)
+#define QUANT_K QUANT_K_NVFP4_KS
+#define QUANT_R QUANT_R_NVFP4_KS
+#define A_TYPE uint8_t
+#define A_TYPE_PACKED16 uint16_t
+#define A_TYPE_PACKED32 uint32_t
+#endif
+
 #define QUANT_K_Q6_0 32
 #define QUANT_R_Q6_0 1
 

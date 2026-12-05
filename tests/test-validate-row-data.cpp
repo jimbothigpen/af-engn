@@ -24,6 +24,7 @@ static const ggml_type ROW_SCALED[] = {
     GGML_TYPE_IQ1_KT, GGML_TYPE_IQ2_KT, GGML_TYPE_IQ3_KT,  GGML_TYPE_IQ4_KT,  GGML_TYPE_IQ2_KL,
     GGML_TYPE_IQ1_BN,
     GGML_TYPE_IQ2_BN,
+    GGML_TYPE_NVFP4_KS,
 };
 
 static const ggml_type ROW_PLAIN[] = {
@@ -90,6 +91,23 @@ static void test_type(ggml_type type, int64_t ne0, int64_t nrows) {
             CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld: NaN scale accepted", name, (long long) r);
             set_row_scale(bad, r, row_size, meta, inf_bits);
             CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld: Inf scale accepted", name, (long long) r);
+        }
+    }
+
+    if (type == GGML_TYPE_NVFP4_KS) {
+        const size_t prefix = (size_t) ggml_row_meta_size(type);
+        const size_t blk = (size_t) ggml_type_size(type);
+        const size_t nblk = (row_size - prefix) / blk;
+        for (int64_t r : {int64_t(0), nrows - 1}) {
+            for (size_t ib = 0; ib < nblk; ++ib) {
+                for (size_t g = 0; g < 4; ++g) {
+                    for (uint8_t bad_byte : {(uint8_t) 127, (uint8_t) 128, (uint8_t) 255}) {
+                        std::vector<uint8_t> bad(dst);
+                        bad[r * row_size + prefix + ib * blk + g] = bad_byte;
+                        CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld block %zu group %zu: scale %u accepted", name, (long long) r, ib, g, bad_byte);
+                    }
+                }
+            }
         }
     }
 }

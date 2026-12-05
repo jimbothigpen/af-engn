@@ -77,6 +77,7 @@ static const std::vector<quant_option> QUANT_OPTIONS = {
     { "IQ2_KL", LLAMA_FTYPE_MOSTLY_IQ2_KL, " 2.69 bpw non-linear quantization plus row scale", },
     { "IQ1_BN", LLAMA_FTYPE_MOSTLY_IQ1_BN, " 1.69 bpw ternary base-3 quantization plus row scale", },
     { "IQ2_BN", LLAMA_FTYPE_MOSTLY_IQ2_BN, " 2.00 bpw packed 2-bit ternary quantization plus row scale", },
+    { "NVFP4_KS", LLAMA_FTYPE_MOSTLY_NVFP4_KS, " 4.5+32/N BPW NVFP4 with per-group UE4M3 scales and row scale", },
     { "Q6_0", LLAMA_FTYPE_MOSTLY_Q6_0, " 6.50 bpw quantization", },
     { "PQ2_0", LLAMA_FTYPE_MOSTLY_PQ2_0, " 2.125 bpw ternary quantization (group 128, Prism)", },
     { "PTQ1_0", LLAMA_FTYPE_MOSTLY_PTQ1_0, " 1.75 bpw ternary base-3 quantization (Prism)", },

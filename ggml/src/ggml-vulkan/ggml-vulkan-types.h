@@ -765,6 +765,8 @@ struct vk_device_struct {
     bool prefer_host_memory;
     bool float_controls_rte_fp16;
     bool float_controls_denorm_preserve_fp16;
+    bool float_controls_rte_fp32;
+    bool float_controls_denorm_preserve_fp32;
     bool subgroup_basic;
     bool subgroup_arithmetic;
     bool subgroup_shuffle;
