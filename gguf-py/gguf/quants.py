@@ -44,6 +44,12 @@ def quant_shape_to_byte_shape(shape: Sequence[int], quant_type: GGMLQuantization
 
 def quant_shape_from_byte_shape(shape: Sequence[int], quant_type: GGMLQuantizationType) -> tuple[int, ...]:
     block_size, type_size = GGML_QUANT_SIZES[quant_type]
+    row_meta = GGML_ROW_META_SIZES.get(quant_type, 0)
+    if row_meta:
+        payload = shape[-1] - row_meta
+        if payload < 0 or payload % type_size != 0:
+            raise ValueError(f"Quantized tensor bytes per row ({shape[-1]}) does not match {quant_type.name} row metadata ({row_meta}) and type size ({type_size})")
+        return (*shape[:-1], payload // type_size * block_size)
     if shape[-1] % type_size != 0:
         raise ValueError(f"Quantized tensor bytes per row ({shape[-1]}) is not a multiple of {quant_type.name} type size ({type_size})")
     return (*shape[:-1], shape[-1] // type_size * block_size)
