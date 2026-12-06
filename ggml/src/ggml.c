@@ -1051,6 +1051,15 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
 .to_float                 = (ggml_to_float_t) dequantize_row_nvfp4_ks,
 .from_float_ref           = (ggml_from_float_t) quantize_row_nvfp4_ks_ref,
 },
+[GGML_TYPE_F8_E4M3_KS] = {
+.type_name                = "f8_e4m3_ks",
+.blck_size                = 1,
+.type_size                = sizeof(ggml_fp8_e4m3_t),
+.is_quantized             = true,
+.row_meta_size            = 16,
+.to_float                 = (ggml_to_float_t) dequantize_row_f8_e4m3_ks,
+.from_float_ref           = (ggml_from_float_t) quantize_row_f8_e4m3_ks_ref,
+},
     [GGML_TYPE_PQ2_0] = {
         .type_name                = "pq2_0",
         .blck_size                = QK_PQ2_0,
@@ -1570,7 +1579,7 @@ size_t ggml_nbytes(const struct ggml_tensor * tensor) {
 
     size_t nbytes;
     const size_t blck_size = ggml_blck_size(tensor->type);
-    if (blck_size == 1) {
+    if (blck_size == 1 && ggml_row_meta_size(tensor->type) == 0) {
         nbytes = ggml_type_size(tensor->type);
         for (int i = 0; i < GGML_MAX_DIMS; ++i) {
             nbytes += (tensor->ne[i] - 1)*tensor->nb[i];
@@ -8667,6 +8676,7 @@ case GGML_TYPE_TQP5:   result = ggml_quantize_tqp5_scalar(src + start, (char *) 
 case GGML_TYPE_TQP6:   result = ggml_quantize_tqp6_scalar(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
 case GGML_TYPE_TQP7:   result = ggml_quantize_tqp7_scalar(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
 case GGML_TYPE_NVFP4_KS: result = ggml_quantize_nvfp4_ks_scalar(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
+case GGML_TYPE_F8_E4M3_KS: result = ggml_quantize_f8_e4m3_ks_scalar(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
 case GGML_TYPE_F16:
             {
                 size_t elemsize = sizeof(ggml_fp16_t);

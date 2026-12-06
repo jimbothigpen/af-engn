@@ -652,6 +652,15 @@ void dequantize_row_f8_e4m3(const ggml_fp8_e4m3_t * GGML_RESTRICT x, float * GGM
     }
 }
 
+void dequantize_row_f8_e4m3_ks(const void * vx, float * y, int64_t k) {
+    float scale;
+    memcpy(&scale, vx, sizeof(scale));
+    const ggml_fp8_e4m3_t * x = (const ggml_fp8_e4m3_t *)((const char *)vx + 16);
+    for (int64_t i = 0; i < k; ++i) {
+        y[i] = ggml_f8_e4m3_to_fp32(x[i].bits) * scale;
+    }
+}
+
 //
 // 2-6 bit quantization in super-blocks
 //
@@ -2357,6 +2366,35 @@ size_t quantize_f8_e4m3(const float * GGML_RESTRICT src, void * GGML_RESTRICT ds
     GGML_UNUSED(quant_weights);
     quantize_row_f8_e4m3_ref(src, dst, (int64_t)nrow*n_per_row);
     return nrow * ggml_row_size(GGML_TYPE_F8_E4M3, n_per_row);
+}
+
+void quantize_row_f8_e4m3_ks_ref(const float * x, void * vy, int64_t k) {
+    ggml_quantize_f8_e4m3_ks_scalar(x, vy, 1, k, NULL);
+}
+
+size_t ggml_quantize_f8_e4m3_ks_scalar(const float * src, void * dst, int64_t nrows, int64_t n_per_row, const float * imatrix) {
+    GGML_UNUSED(imatrix);
+    const size_t row_size = ggml_row_size(GGML_TYPE_F8_E4M3_KS, n_per_row);
+    for (int64_t row = 0; row < nrows; ++row) {
+        const float * x = src + row * n_per_row;
+        char * row_dst = (char *) dst + row * row_size;
+        float amax = 0.0f;
+        for (int64_t i = 0; i < n_per_row; ++i) {
+            amax = fmaxf(amax, fabsf(x[i]));
+        }
+        const float scale = amax / 448.0f;
+        memcpy(row_dst, &scale, sizeof(scale));
+        memset(row_dst + sizeof(scale), 0, 16 - sizeof(scale));
+        ggml_fp8_e4m3_t * q = (ggml_fp8_e4m3_t *)(row_dst + 16);
+        if (scale == 0.0f) {
+            memset(q, 0, (size_t) n_per_row);
+        } else {
+            for (int64_t i = 0; i < n_per_row; ++i) {
+                q[i].bits = ggml_fp32_to_f8_e4m3(x[i] / scale);
+            }
+        }
+    }
+    return (size_t) nrows * row_size;
 }
 
 // ====================== Ternary (de)-quantization (BitNet b1.58 and TriLMs)
@@ -6442,7 +6480,7 @@ bool ggml_validate_row_data_ne(enum ggml_type type, const void * data, size_t nb
         return ggml_validate_row_data(type, data, nbytes);
     }
 
-    if (row_meta != 2 && row_meta != 4) {
+    if (row_meta != 2 && row_meta != 4 && row_meta != 16) {
         fprintf(stderr, "%s: unsupported row metadata size %" PRId64 " for type %s\n",
                 __func__, row_meta, ggml_type_name(type));
         return false;

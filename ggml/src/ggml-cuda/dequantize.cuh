@@ -278,6 +278,13 @@ static __device__ __forceinline__ float nvfp4_ks_value(const void * row, int64_t
     return d * (float)kvalues_fp4[code];
 }
 
+static __device__ __forceinline__ float f8_e4m3_ks_value(const void * row, int64_t i) {
+    float row_prefix;
+    memcpy(&row_prefix, row, sizeof(row_prefix));
+    const ggml_fp8_e4m3_t * codes = (const ggml_fp8_e4m3_t *)((const char *)row + 16);
+    return ggml_cuda_f8_e4m3_to_fp32(codes[i].bits) * row_prefix;
+}
+
 static __device__ __forceinline__ float q6_0_value(const void * row, int64_t i) {
     const block_q6_0 * x = (const block_q6_0 *) row + (i / QK6_0);
     const int in_block = (int)(i % QK6_0);

@@ -1576,6 +1576,13 @@ void ggml_vec_dot_f8_e4m3_f32(int n, float * GGML_RESTRICT s, size_t bs, const v
     *s = sumf;
 }
 
+void ggml_vec_dot_f8_e4m3_ks_f32(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    float scale;
+    memcpy(&scale, vx, sizeof(scale));
+    ggml_vec_dot_f8_e4m3_f32(n, s, bs, (const char *)vx + 16, bx, vy, by, nrc);
+    *s *= scale;
+}
+
 void ggml_vec_dot_q5_0_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
     const int qk = QK8_0;
     const int nb = n / qk;

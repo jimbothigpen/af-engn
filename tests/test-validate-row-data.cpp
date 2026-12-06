@@ -25,6 +25,7 @@ static const ggml_type ROW_SCALED[] = {
     GGML_TYPE_IQ1_BN,
     GGML_TYPE_IQ2_BN,
     GGML_TYPE_NVFP4_KS,
+    GGML_TYPE_F8_E4M3_KS,
 };
 
 static const ggml_type ROW_PLAIN[] = {
@@ -43,7 +44,7 @@ GGML_TYPE_TQP7,
 
 static void set_row_scale(std::vector<uint8_t> & buf, size_t row, size_t row_size, int64_t meta, uint32_t bits) {
     uint8_t * p = buf.data() + row * row_size;
-    if (meta == 4) {
+    if (meta == 4 || meta == 16) {
         memcpy(p, &bits, 4);
     } else {
         uint16_t h = (uint16_t) bits;
@@ -110,6 +111,18 @@ static void test_type(ggml_type type, int64_t ne0, int64_t nrows) {
             }
         }
     }
+if (type == GGML_TYPE_F8_E4M3_KS) {
+const size_t prefix = (size_t) ggml_row_meta_size(type);
+const uint32_t nan_bits = 0x7fc00000u;
+const uint32_t inf_bits = 0x7f800000u;
+for (int64_t r : {int64_t(0), nrows - 1}) {
+std::vector<uint8_t> bad(dst);
+set_row_scale(bad, r, row_size, prefix, nan_bits);
+CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld: NaN scale accepted", name, (long long) r);
+set_row_scale(bad, r, row_size, prefix, inf_bits);
+CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld: Inf scale accepted", name, (long long) r);
+}
+}
 }
 
 int main() {
