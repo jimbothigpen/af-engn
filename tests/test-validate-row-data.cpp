@@ -40,6 +40,7 @@ GGML_TYPE_TQ2_T,
 GGML_TYPE_TQP5,
 GGML_TYPE_TQP6,
 GGML_TYPE_TQP7,
+GGML_TYPE_F8_E4M3_B128,
 };
 
 static void set_row_scale(std::vector<uint8_t> & buf, size_t row, size_t row_size, int64_t meta, uint32_t bits) {
@@ -121,6 +122,19 @@ set_row_scale(bad, r, row_size, prefix, nan_bits);
 CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld: NaN scale accepted", name, (long long) r);
 set_row_scale(bad, r, row_size, prefix, inf_bits);
 CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld: Inf scale accepted", name, (long long) r);
+}
+}
+if (type == GGML_TYPE_F8_E4M3_B128) {
+const size_t blk = (size_t) ggml_type_size(type);
+const size_t nblk = row_size / blk;
+for (int64_t r : {int64_t(0), nrows - 1}) {
+for (size_t ib : {(size_t) 0, nblk - 1}) {
+for (uint32_t bits : {0x7fc00000u, 0x7f800000u, 0xff800000u}) {
+std::vector<uint8_t> bad(dst);
+memcpy(bad.data() + r * row_size + ib * blk, &bits, 4);
+CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld block %zu: non-finite scale accepted", name, (long long) r, ib);
+}
+}
 }
 }
 }

@@ -1259,6 +1259,7 @@ static bool cuda_custom_scalar_supports_skipped_ids(ggml_type type) {
         case GGML_TYPE_TQP7:
         case GGML_TYPE_NVFP4_KS:
         case GGML_TYPE_F8_E4M3_KS:
+        case GGML_TYPE_F8_E4M3_B128:
             return true;
         default:
             return false;
@@ -12077,7 +12078,7 @@ static const ggml_type all_types[] = {
     GGML_TYPE_Q8_0,
     GGML_TYPE_Q1_0,
     GGML_TYPE_Q2_0,
-    GGML_TYPE_MXFP4, GGML_TYPE_NVFP4, GGML_TYPE_NVFP4_KS, GGML_TYPE_F8_E4M3_KS,
+    GGML_TYPE_MXFP4, GGML_TYPE_NVFP4, GGML_TYPE_NVFP4_KS, GGML_TYPE_F8_E4M3_KS, GGML_TYPE_F8_E4M3_B128,
     GGML_TYPE_F8_E4M3,
     GGML_TYPE_Q2_K, GGML_TYPE_Q3_K,
     GGML_TYPE_Q4_K, GGML_TYPE_Q5_K,
@@ -12446,6 +12447,8 @@ for (int k : {256, 512}) {
             test_cases.emplace_back(new test_mul_mat_id_dup(GGML_TYPE_NVFP4_KS, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, false));
 test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_F8_E4M3_KS, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, true));
 test_cases.emplace_back(new test_mul_mat_id_dup(GGML_TYPE_F8_E4M3_KS, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, false));
+test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_F8_E4M3_B128, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, true));
+test_cases.emplace_back(new test_mul_mat_id_dup(GGML_TYPE_F8_E4M3_B128, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, false));
             test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q6_0, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, true));
             test_cases.emplace_back(new test_mul_mat_id_dup(GGML_TYPE_Q6_0, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, false));
             test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_PQ2_0, GGML_TYPE_F32, 4, 2, b, 8, 3, k, 16, true, true));
@@ -12477,7 +12480,8 @@ test_cases.emplace_back(new test_get_rows(GGML_TYPE_F8_E4M3_KS, n, 5, 4, 7, 2, v
     }
     for (int n : {128, 256, 384, 512, 640, 1024, 2048}) {
         for (bool v : {false, true}) {
-            test_cases.emplace_back(new test_get_rows(GGML_TYPE_PQ2_0, n, 5, 4, 7, 2, v, true));
+            test_cases.emplace_back(new test_get_rows(GGML_TYPE_F8_E4M3_B128, n, 5, 4, 7, 2, v, true));
+test_cases.emplace_back(new test_get_rows(GGML_TYPE_PQ2_0, n, 5, 4, 7, 2, v, true));
             test_cases.emplace_back(new test_get_rows(GGML_TYPE_PTQ1_0, n, 5, 4, 7, 2, v, true));
             test_cases.emplace_back(new test_get_rows(GGML_TYPE_TQK6, n, 5, 4, 7, 2, v, true));
             test_cases.emplace_back(new test_get_rows(GGML_TYPE_TQK7, n, 5, 4, 7, 2, v, true));

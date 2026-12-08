@@ -34,6 +34,8 @@ bool ggml_cuda_is_custom_scalar_quant(enum ggml_type type) {
             return true;
         case GGML_TYPE_F8_E4M3_KS:
             return true;
+        case GGML_TYPE_F8_E4M3_B128:
+            return true;
         default:
             return false;
     }
@@ -145,6 +147,7 @@ DEFINE_SCALAR_VAL_2(val_iq1_bn,  iq1_bn_value)
 DEFINE_SCALAR_VAL_2(val_iq2_bn,  iq2_bn_value)
 DEFINE_SCALAR_VAL_2(val_nvfp4_ks, nvfp4_ks_value)
 DEFINE_SCALAR_VAL_2(val_f8_e4m3_ks, f8_e4m3_ks_value)
+DEFINE_SCALAR_VAL_2(val_f8_e4m3_b128, f8_e4m3_b128_value)
 DEFINE_SCALAR_VAL_2(val_q6_0,    q6_0_value)
 DEFINE_SCALAR_VAL_2(val_pq2_0,   pq2_0_value)
 DEFINE_SCALAR_VAL_2(val_ptq1_0,  ptq1_0_value)
@@ -176,6 +179,7 @@ void ggml_cuda_mul_mat_custom_scalar(
         case GGML_TYPE_IQ2_BN:  launch_mul_mat_custom_scalar<val_iq2_bn> (ctx, src0, src1, ids, dst); break;
         case GGML_TYPE_NVFP4_KS: launch_mul_mat_custom_scalar<val_nvfp4_ks>(ctx, src0, src1, ids, dst); break;
 case GGML_TYPE_F8_E4M3_KS: launch_mul_mat_custom_scalar<val_f8_e4m3_ks>(ctx, src0, src1, ids, dst); break;
+case GGML_TYPE_F8_E4M3_B128: launch_mul_mat_custom_scalar<val_f8_e4m3_b128>(ctx, src0, src1, ids, dst); break;
         case GGML_TYPE_Q6_0:    launch_mul_mat_custom_scalar<val_q6_0>   (ctx, src0, src1, ids, dst); break;
         case GGML_TYPE_PQ2_0:   launch_mul_mat_custom_scalar<val_pq2_0>  (ctx, src0, src1, ids, dst); break;
         case GGML_TYPE_PTQ1_0:  launch_mul_mat_custom_scalar<val_ptq1_0> (ctx, src0, src1, ids, dst); break;

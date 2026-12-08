@@ -1060,6 +1060,14 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
 .to_float                 = (ggml_to_float_t) dequantize_row_f8_e4m3_ks,
 .from_float_ref           = (ggml_from_float_t) quantize_row_f8_e4m3_ks_ref,
 },
+[GGML_TYPE_F8_E4M3_B128] = {
+.type_name                = "f8_e4m3_b128",
+.blck_size                = QK_F8_E4M3_B128,
+.type_size                = sizeof(block_f8_e4m3_b128),
+.is_quantized             = true,
+.to_float                 = (ggml_to_float_t) dequantize_row_f8_e4m3_b128,
+.from_float_ref           = (ggml_from_float_t) quantize_row_f8_e4m3_b128_ref,
+},
     [GGML_TYPE_PQ2_0] = {
         .type_name                = "pq2_0",
         .blck_size                = QK_PQ2_0,
@@ -8677,6 +8685,7 @@ case GGML_TYPE_TQP6:   result = ggml_quantize_tqp6_scalar(src + start, (char *) 
 case GGML_TYPE_TQP7:   result = ggml_quantize_tqp7_scalar(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
 case GGML_TYPE_NVFP4_KS: result = ggml_quantize_nvfp4_ks_scalar(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
 case GGML_TYPE_F8_E4M3_KS: result = ggml_quantize_f8_e4m3_ks_scalar(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
+case GGML_TYPE_F8_E4M3_B128: result = ggml_quantize_f8_e4m3_b128_scalar(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
 case GGML_TYPE_F16:
             {
                 size_t elemsize = sizeof(ggml_fp16_t);

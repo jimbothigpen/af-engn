@@ -226,6 +226,14 @@ typedef struct {
 } block_nvfp4;
 static_assert(sizeof(block_nvfp4) == sizeof(uint8_t)*(QK_NVFP4/QK_NVFP4_SUB) + QK_NVFP4/2, "wrong nvfp4 block size/padding");
 
+// FP8 E4M3 with one fp32 scale per 128-element block: 128 values per 132-byte block
+#define QK_F8_E4M3_B128 128
+typedef struct {
+    float   d;                          // block scale, offset 0
+    uint8_t qs[QK_F8_E4M3_B128];        // raw E4M3 codes, offset 4
+} block_f8_e4m3_b128;
+static_assert(sizeof(block_f8_e4m3_b128) == 132, "wrong f8_e4m3_b128 block size/padding");
+
 #define QK5_0 32
 typedef struct {
     ggml_half d;           // delta

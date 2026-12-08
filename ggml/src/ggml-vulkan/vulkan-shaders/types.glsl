@@ -1128,6 +1128,17 @@ uint32_t qs[4];
 #define A_TYPE_PACKED32 uint32_t
 #endif
 
+#define QUANT_K_F8_E4M3_B128 128
+#define QUANT_R_F8_E4M3_B128 1
+
+#if defined(DATA_A_F8_E4M3_B128)
+#define QUANT_K QUANT_K_F8_E4M3_B128
+#define QUANT_R QUANT_R_F8_E4M3_B128
+#define A_TYPE uint8_t
+#define A_TYPE_PACKED16 uint16_t
+#define A_TYPE_PACKED32 uint32_t
+#endif
+
 #define QUANT_K_Q6_0 32
 #define QUANT_R_Q6_0 1
 
@@ -1729,7 +1740,7 @@ float e4m3_to_fp32(uint x) {
     return s == 1u ? -val : val;
 }
 
-#if defined(DATA_A_F8_E4M3) || defined(DATA_A_F8_E4M3_KS)
+#if defined(DATA_A_F8_E4M3) || defined(DATA_A_F8_E4M3_KS) || defined(DATA_A_F8_E4M3_B128)
 float e4m3_to_fp32(uint8_t x) {
     return e4m3_to_fp32(uint(x));
 }

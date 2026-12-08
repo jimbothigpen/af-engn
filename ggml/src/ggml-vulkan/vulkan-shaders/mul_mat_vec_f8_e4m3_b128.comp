@@ -1,0 +1,48 @@
+#version 450
+
+#include "mul_mat_vec_base.glsl"
+
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+
+FLOAT_TYPE temp[NUM_COLS][NUM_ROWS];
+
+void compute_outputs(uint first_row, uint num_rows) {
+    uint a_offset, b_offset, d_offset;
+    get_offsets(a_offset, b_offset, d_offset);
+    const uint nb = p.ncols / QUANT_K;
+    const uint row_bytes = nb * 132;
+    const uint tid = gl_LocalInvocationID.x;
+
+    for (uint j = 0; j < NUM_COLS; ++j) {
+        for (uint n = 0; n < NUM_ROWS; ++n) {
+            temp[j][n] = FLOAT_TYPE(0);
+        }
+    }
+
+    for (uint i = tid; i < p.ncols; i += gl_WorkGroupSize.x) {
+        const uint ib = i / QUANT_K;
+        const uint in_blk = i % QUANT_K;
+        for (uint n = 0; n < num_rows; ++n) {
+            const uint block_offset = (a_offset / nb + first_row + n) * row_bytes + ib * 132;
+            const float d = uintBitsToFloat(uint(data_a[block_offset]) |
+                                            (uint(data_a[block_offset + 1]) << 8) |
+                                            (uint(data_a[block_offset + 2]) << 16) |
+                                            (uint(data_a[block_offset + 3]) << 24));
+            precise float weight = d * e4m3_to_fp32(data_a[block_offset + 4 + in_blk]);
+
+            for (uint j = 0; j < NUM_COLS; ++j) {
+                const FLOAT_TYPE activation = data_b[j * p.batch_stride_b + b_offset + i];
+                temp[j][n] = fma(FLOAT_TYPE(weight), FLOAT_TYPE(activation), temp[j][n]);
+            }
+        }
+    }
+    reduce_result(temp, d_offset, first_row, num_rows, tid);
+}
+
+void main() {
+    const uint first_row = NUM_ROWS * (gl_WorkGroupID.x + gl_NumWorkGroups.x * gl_WorkGroupID.z);
+    if (first_row >= p.stride_d) {
+        return;
+    }
+    compute_outputs(first_row, min(NUM_ROWS, p.stride_d - first_row));
+}

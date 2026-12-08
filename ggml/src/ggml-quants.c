@@ -661,6 +661,21 @@ void dequantize_row_f8_e4m3_ks(const void * vx, float * y, int64_t k) {
     }
 }
 
+void dequantize_row_f8_e4m3_b128(const void * vx, float * y, int64_t k) {
+    assert(k % QK_F8_E4M3_B128 == 0);
+    const int64_t nb = k / QK_F8_E4M3_B128;
+    const char * x = vx;
+    for (int64_t b = 0; b < nb; ++b) {
+        float scale;
+        memcpy(&scale, x, sizeof(scale));
+        const ggml_fp8_e4m3_t * q = (const ggml_fp8_e4m3_t *)(x + sizeof(scale));
+        for (int64_t i = 0; i < QK_F8_E4M3_B128; ++i) {
+            y[b*QK_F8_E4M3_B128 + i] = ggml_f8_e4m3_to_fp32(q[i].bits) * scale;
+        }
+        x += sizeof(block_f8_e4m3_b128);
+    }
+}
+
 //
 // 2-6 bit quantization in super-blocks
 //
@@ -2391,6 +2406,38 @@ size_t ggml_quantize_f8_e4m3_ks_scalar(const float * src, void * dst, int64_t nr
         } else {
             for (int64_t i = 0; i < n_per_row; ++i) {
                 q[i].bits = ggml_fp32_to_f8_e4m3(x[i] / scale);
+            }
+        }
+    }
+    return (size_t) nrows * row_size;
+}
+
+void quantize_row_f8_e4m3_b128_ref(const float * x, void * vy, int64_t k) {
+    ggml_quantize_f8_e4m3_b128_scalar(x, vy, 1, k, NULL);
+}
+
+size_t ggml_quantize_f8_e4m3_b128_scalar(const float * src, void * dst, int64_t nrows, int64_t n_per_row, const float * imatrix) {
+    GGML_UNUSED(imatrix);
+    assert(n_per_row % QK_F8_E4M3_B128 == 0);
+    const size_t row_size = ggml_row_size(GGML_TYPE_F8_E4M3_B128, n_per_row);
+    for (int64_t row = 0; row < nrows; ++row) {
+        const float * x = src + row * n_per_row;
+        char * row_dst = (char *) dst + row * row_size;
+        for (int64_t ib = 0; ib < n_per_row / QK_F8_E4M3_B128; ++ib) {
+            const float * xb = x + ib*QK_F8_E4M3_B128;
+            block_f8_e4m3_b128 * blk = (block_f8_e4m3_b128 *)(row_dst + ib*sizeof(block_f8_e4m3_b128));
+            float amax = 0.0f;
+            for (int64_t i = 0; i < QK_F8_E4M3_B128; ++i) {
+                amax = fmaxf(amax, fabsf(xb[i]));
+            }
+            const float scale = amax / 448.0f;
+            blk->d = scale;
+            if (scale == 0.0f) {
+                memset(blk->qs, 0, QK_F8_E4M3_B128);
+            } else {
+                for (int64_t i = 0; i < QK_F8_E4M3_B128; ++i) {
+                    blk->qs[i] = ggml_fp32_to_f8_e4m3(xb[i] / scale);
+                }
             }
         }
     }
@@ -6714,6 +6761,26 @@ bool ggml_validate_row_data(enum ggml_type type, const void * data, size_t nbyte
                         fprintf(stderr, "%s: found NaN at index %zu in row of %zu F8_E4M3 values\n", __func__, i, nb);
                         return false;
                     }
+                }
+            } break;
+        case GGML_TYPE_F8_E4M3_B128:
+            {
+                const char * x = (const char *) data;
+                for (size_t i = 0; i < nb; ++i) {
+                    float d;
+                    memcpy(&d, x, sizeof(d));
+                    if (!isfinite(d)) {
+                        fprintf(stderr, "%s: found non-finite block scale at block %zu\n", __func__, i);
+                        return false;
+                    }
+                    const uint8_t * q = (const uint8_t *)(x + sizeof(d));
+                    for (int64_t j = 0; j < QK_F8_E4M3_B128; ++j) {
+                        if ((q[j] & 0x7F) == 0x7F) {
+                            fprintf(stderr, "%s: found NaN at block %zu index %" PRId64 "\n", __func__, i, j);
+                            return false;
+                        }
+                    }
+                    x += sizeof(block_f8_e4m3_b128);
                 }
             } break;
         case GGML_TYPE_Q2_K:

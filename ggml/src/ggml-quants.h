@@ -67,6 +67,7 @@ GGML_API void dequantize_row_mxfp4(const block_mxfp4 * GGML_RESTRICT x, float * 
 GGML_API void dequantize_row_nvfp4(const block_nvfp4 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
 GGML_API void dequantize_row_f8_e4m3(const ggml_fp8_e4m3_t * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
 GGML_API void dequantize_row_f8_e4m3_ks(const void * vx, float * y, int64_t k);
+GGML_API void dequantize_row_f8_e4m3_b128(const void * vx, float * y, int64_t k);
 
 GGML_API void dequantize_row_q2_K(const block_q2_K * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
 GGML_API void dequantize_row_q3_K(const block_q3_K * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
@@ -151,6 +152,8 @@ GGML_API void quantize_row_nvfp4_ks_ref(const float * x, void * y, int64_t k);
 GGML_API size_t ggml_quantize_nvfp4_ks_scalar(const float * src, void * dst, int64_t nrows, int64_t n_per_row, const float * imatrix);
 GGML_API void quantize_row_f8_e4m3_ks_ref(const float * x, void * y, int64_t k);
 GGML_API size_t ggml_quantize_f8_e4m3_ks_scalar(const float * src, void * dst, int64_t nrows, int64_t n_per_row, const float * imatrix);
+GGML_API void quantize_row_f8_e4m3_b128_ref(const float * x, void * y, int64_t k);
+GGML_API size_t ggml_quantize_f8_e4m3_b128_scalar(const float * src, void * dst, int64_t nrows, int64_t n_per_row, const float * imatrix);
 GGML_API size_t quantize_f8_e4m3(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row, const float * imatrix);
 
 GGML_API void iq2xs_init_impl(enum ggml_type type);

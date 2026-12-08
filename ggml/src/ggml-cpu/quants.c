@@ -1583,6 +1583,23 @@ void ggml_vec_dot_f8_e4m3_ks_f32(int n, float * GGML_RESTRICT s, size_t bs, cons
     *s *= scale;
 }
 
+void ggml_vec_dot_f8_e4m3_b128_f32(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    assert(n % QK_F8_E4M3_B128 == 0);
+    const int nb = n / QK_F8_E4M3_B128;
+    const char * x = (const char *) vx;
+    const float * y = (const float *) vy;
+    float sum = 0.0f;
+    for (int ib = 0; ib < nb; ++ib) {
+        float scale;
+        memcpy(&scale, x, sizeof(scale));
+        float partial;
+        ggml_vec_dot_f8_e4m3_f32(QK_F8_E4M3_B128, &partial, bs, x + sizeof(scale), bx, y + ib*QK_F8_E4M3_B128, by, nrc);
+        sum += partial * scale;
+        x += sizeof(block_f8_e4m3_b128);
+    }
+    *s = sum;
+}
+
 void ggml_vec_dot_q5_0_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
     const int qk = QK8_0;
     const int nb = n / qk;
