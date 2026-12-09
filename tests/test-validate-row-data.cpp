@@ -26,6 +26,7 @@ static const ggml_type ROW_SCALED[] = {
     GGML_TYPE_IQ2_BN,
     GGML_TYPE_NVFP4_KS,
     GGML_TYPE_F8_E4M3_KS,
+    GGML_TYPE_Q8_KV,
 };
 
 static const ggml_type ROW_PLAIN[] = {
@@ -134,6 +135,15 @@ std::vector<uint8_t> bad(dst);
 memcpy(bad.data() + r * row_size + ib * blk, &bits, 4);
 CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld block %zu: non-finite scale accepted", name, (long long) r, ib);
 }
+}
+}
+}
+if (type == GGML_TYPE_Q8_KV) {
+for (int64_t r : {int64_t(0), nrows - 1}) {
+for (uint32_t bits : {0x7fc00000u, 0x7f800000u, 0xff800000u}) {
+std::vector<uint8_t> bad(dst);
+memcpy(bad.data() + r * row_size, &bits, 4);
+CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld: non-finite scale accepted", name, (long long) r);
 }
 }
 }

@@ -7618,6 +7618,7 @@ class GGMLQuantizationType(IntEnum):
     NVFP4_KS = 1050
     F8_E4M3_KS = 1051
     F8_E4M3_B128 = 1052
+    Q8_KV = 1053
 
 
 class ExpertGatingFuncType(IntEnum):
@@ -7705,6 +7706,7 @@ class LlamaFileType(IntEnum):
     MOSTLY_NVFP4_KS      = 169
     MOSTLY_F8_E4M3_KS    = 170
     MOSTLY_F8_E4M3_B128  = 171
+    MOSTLY_Q8_KV         = 172
 
     GUESSED              = 1024  # not specified in the model file
 
@@ -7930,6 +7932,7 @@ GGML_QUANT_SIZES: dict[GGMLQuantizationType, tuple[int, int]] = {
     GGMLQuantizationType.NVFP4_KS: (64, 36),
     GGMLQuantizationType.F8_E4M3_KS: (1, 1),
     GGMLQuantizationType.F8_E4M3_B128: (128, 132),
+    GGMLQuantizationType.Q8_KV: (32, 32),
 }
 
 GGML_ROW_META_SIZES: dict[GGMLQuantizationType, int] = {
@@ -7947,6 +7950,7 @@ GGML_ROW_META_SIZES: dict[GGMLQuantizationType, int] = {
     GGMLQuantizationType.IQ2_BN:  4,
     GGMLQuantizationType.NVFP4_KS: 4,
     GGMLQuantizationType.F8_E4M3_KS: 16,
+    GGMLQuantizationType.Q8_KV: 8,
 }
 
 

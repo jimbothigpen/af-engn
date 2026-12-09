@@ -521,6 +521,7 @@ static ggml_type fallback_type_for(const ggml_type target_type) {
         case GGML_TYPE_F8_E4M3_KS:
         case GGML_TYPE_IQ2_KL: return GGML_TYPE_IQ4_NL;
         case GGML_TYPE_F8_E4M3_B128: return GGML_TYPE_F8_E4M3;
+        case GGML_TYPE_Q8_KV:   return GGML_TYPE_Q8_0;
         case GGML_TYPE_Q2_0:
         case GGML_TYPE_PQ2_0:
         case GGML_TYPE_PTQ1_0:
@@ -3295,6 +3296,7 @@ case LLAMA_FTYPE_MOSTLY_IQ4_KT: return GGML_TYPE_IQ4_KT;
         case LLAMA_FTYPE_MOSTLY_NVFP4_KS: return GGML_TYPE_NVFP4_KS;
 case LLAMA_FTYPE_MOSTLY_F8_E4M3_KS: return GGML_TYPE_F8_E4M3_KS;
         case LLAMA_FTYPE_MOSTLY_F8_E4M3_B128: return GGML_TYPE_F8_E4M3_B128;
+            case LLAMA_FTYPE_MOSTLY_Q8_KV: return GGML_TYPE_Q8_KV;
         case LLAMA_FTYPE_MOSTLY_IQ3_KS: return GGML_TYPE_IQ3_KS;
         case LLAMA_FTYPE_MOSTLY_IQ2_K:   return GGML_TYPE_IQ2_K;
         case LLAMA_FTYPE_MOSTLY_IQ3_K:   return GGML_TYPE_IQ3_K;

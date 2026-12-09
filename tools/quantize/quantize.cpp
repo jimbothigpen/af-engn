@@ -80,6 +80,7 @@ static const std::vector<quant_option> QUANT_OPTIONS = {
     { "NVFP4_KS", LLAMA_FTYPE_MOSTLY_NVFP4_KS, " 4.5+32/N BPW NVFP4 with per-group UE4M3 scales and row scale", },
     { "F8_E4M3_KS", LLAMA_FTYPE_MOSTLY_F8_E4M3_KS, " FP8 E4M3 with per-row fp32 scale", },
     { "F8_E4M3_B128", LLAMA_FTYPE_MOSTLY_F8_E4M3_B128, " FP8 E4M3 with per-128-block fp32 scale", },
+    { "Q8_KV", LLAMA_FTYPE_MOSTLY_Q8_KV, " 8-bit KV cache, per-row fp32 scale, 8+64/N BPW", },
     { "Q6_0", LLAMA_FTYPE_MOSTLY_Q6_0, " 6.50 bpw quantization", },
     { "PQ2_0", LLAMA_FTYPE_MOSTLY_PQ2_0, " 2.125 bpw ternary quantization (group 128, Prism)", },
     { "PTQ1_0", LLAMA_FTYPE_MOSTLY_PTQ1_0, " 1.75 bpw ternary base-3 quantization (Prism)", },

@@ -1600,6 +1600,25 @@ void ggml_vec_dot_f8_e4m3_b128_f32(int n, float * GGML_RESTRICT s, size_t bs, co
     *s = sum;
 }
 
+void ggml_vec_dot_q8_kv_f32(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    assert(n % 32 == 0);
+    assert(nrc == 1);
+    UNUSED(nrc);
+    UNUSED(bs);
+    UNUSED(bx);
+    UNUSED(by);
+
+    float d;
+    memcpy(&d, vx, sizeof(d));
+    const int8_t * x = (const int8_t *) vx + 8;
+    const float * y = vy;
+    float sum = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        sum += x[i] * y[i];
+    }
+    *s = d * sum;
+}
+
 void ggml_vec_dot_q5_0_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
     const int qk = QK8_0;
     const int nb = n / qk;

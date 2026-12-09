@@ -172,6 +172,7 @@ int main(int argc, char ** argv) {
     { LLAMA_FTYPE_MOSTLY_NVFP4_KS, "NVFP4_KS", GGML_TYPE_NVFP4_KS, 0.1 },
     { LLAMA_FTYPE_MOSTLY_F8_E4M3_KS, "F8_E4M3_KS", GGML_TYPE_F8_E4M3_KS, 0.01 },
     { LLAMA_FTYPE_MOSTLY_F8_E4M3_B128, "F8_E4M3_B128", GGML_TYPE_F8_E4M3_B128, 0.01 },
+    { LLAMA_FTYPE_MOSTLY_Q8_KV, "Q8_KV", GGML_TYPE_Q8_KV, 0.02 },
     };
     for (const auto & c : cases) {
         test_ftype(src, dir + "/out-" + c.name + ".gguf", c.ftype, c.name, c.row_scaled, c.max_nmse);

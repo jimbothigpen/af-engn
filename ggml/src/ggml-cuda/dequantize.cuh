@@ -290,6 +290,12 @@ static __device__ __forceinline__ float f8_e4m3_b128_value(const void * row, int
     return ggml_cuda_f8_e4m3_to_fp32(b->qs[i % QK_F8_E4M3_B128]) * b->d;
 }
 
+static __device__ __forceinline__ float q8_kv_value(const void * row, int64_t i) {
+    float d;
+    memcpy(&d, row, sizeof(d));
+    return ((const int8_t *) row)[8 + i] * d;
+}
+
 static __device__ __forceinline__ float q6_0_value(const void * row, int64_t i) {
     const block_q6_0 * x = (const block_q6_0 *) row + (i / QK6_0);
     const int in_block = (int)(i % QK6_0);

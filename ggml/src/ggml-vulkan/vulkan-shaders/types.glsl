@@ -1139,6 +1139,17 @@ uint32_t qs[4];
 #define A_TYPE_PACKED32 uint32_t
 #endif
 
+#define QUANT_K_Q8_KV 32
+#define QUANT_R_Q8_KV 1
+
+#if defined(DATA_A_Q8_KV)
+#define QUANT_K QUANT_K_Q8_KV
+#define QUANT_R QUANT_R_Q8_KV
+#define A_TYPE uint8_t
+#define A_TYPE_PACKED16 uint16_t
+#define A_TYPE_PACKED32 uint32_t
+#endif
+
 #define QUANT_K_Q6_0 32
 #define QUANT_R_Q6_0 1
 

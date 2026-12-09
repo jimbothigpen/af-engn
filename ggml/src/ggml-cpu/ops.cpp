@@ -5605,6 +5605,7 @@ case GGML_TYPE_IQ2_BN:
 case GGML_TYPE_NVFP4_KS:
         case GGML_TYPE_F8_E4M3_KS:
         case GGML_TYPE_F8_E4M3_B128:
+        case GGML_TYPE_Q8_KV:
         case GGML_TYPE_Q6_0:
         case GGML_TYPE_PQ2_0:
         case GGML_TYPE_PTQ1_0:

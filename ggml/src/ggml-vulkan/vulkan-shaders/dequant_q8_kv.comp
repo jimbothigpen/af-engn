@@ -1,0 +1,31 @@
+#version 450
+
+#extension GL_EXT_shader_8bit_storage : require
+
+#include "dequant_head.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(binding = 0) readonly buffer A { uint8_t data_a_bytes[]; };
+layout(binding = 1) writeonly buffer D { D_TYPE data_b[]; };
+
+void main() {
+    const uint ib = gl_WorkGroupID.x * 256 + gl_LocalInvocationID.x;
+    if (ib >= p.nel / QUANT_K) {
+        return;
+    }
+
+    const uint nb = p.K / QUANT_K;
+    const uint row_bytes = 8 + nb * 32;
+    const uint row_offset = (ib / nb) * row_bytes;
+    const uint block_offset = row_offset + 8 + (ib % nb) * 32;
+    const float d = uintBitsToFloat(uint(data_a_bytes[row_offset]) |
+                                    (uint(data_a_bytes[row_offset + 1]) << 8) |
+                                    (uint(data_a_bytes[row_offset + 2]) << 16) |
+                                    (uint(data_a_bytes[row_offset + 3]) << 24));
+
+    for (uint j = 0; j < QUANT_K; ++j) {
+        precise float val = d * int8_t(data_a_bytes[block_offset + j]);
+        data_b[QUANT_K * ib + j] = D_TYPE(val);
+    }
+}

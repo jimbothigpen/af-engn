@@ -189,6 +189,7 @@ extern "C" {
         LLAMA_FTYPE_MOSTLY_NVFP4_KS      = 169,
         LLAMA_FTYPE_MOSTLY_F8_E4M3_KS     = 170,
         LLAMA_FTYPE_MOSTLY_F8_E4M3_B128    = 171,
+        LLAMA_FTYPE_MOSTLY_Q8_KV           = 172,
 
         LLAMA_FTYPE_GUESSED = 1024, // not specified in the model file
     };
