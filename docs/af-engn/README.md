@@ -17,8 +17,7 @@ quantization formats and keeps drop-in `llama-server` compatibility.
 - **`gguf-py` support** so the formats serialize and round-trip through GGUF
   with their own wire ids.
 - **Test coverage** via upstream `test-backend-ops`, `test-quantize-reload` and
-  `test-validate-row-data`, plus the project tooling in `scripts/quant-port/`
-  and `tests/quant-port/`.
+  `test-validate-row-data`, plus the project tooling in `scripts/quant-port/`.
 
 ## Compatibility
 
@@ -44,7 +43,6 @@ Enable a backend with the usual upstream flags (`-DGGML_CUDA=ON`,
 - `./` — the fork itself, tracking `ggml-org/llama.cpp`.
 - `scripts/quant-port/` — project tooling (format registry validator, Vulkan
   rebase conflict resolver).
-- `tests/quant-port/` — project quantization and equivalence tests.
 
 ## Upstream sync
 

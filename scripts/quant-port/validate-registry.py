@@ -3,8 +3,6 @@ import json
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-BASELINE = ROOT / "registry" / "af-engn-formats.json"
 PIN = "cd959bae99ff4bed22bef2604f45241c09bbb8c8"
 NAMES = "F32 F16 Q4_0 Q4_1 Q5_0 Q5_1 Q8_0 Q8_1 Q2_K Q3_K Q4_K Q5_K Q6_K Q8_K IQ2_XXS IQ2_XS IQ3_XXS IQ1_S IQ4_NL IQ3_S IQ2_S IQ4_XS I8 I16 I32 I64 F64 IQ1_M BF16 TQ1_0 TQ2_0 MXFP4 NVFP4 Q1_0 Q2_0 F8_E4M3".split()
 IDS = [0, 1, 2, 3, *range(6, 31), 34, 35, *range(39, 44)]
@@ -153,13 +151,26 @@ def validate_history(data, previous):
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("registry", nargs="?", type=Path, default=BASELINE)
-    parser.add_argument("--previous", type=Path)
+    parser = argparse.ArgumentParser(
+        description="Validate the af-engn format registry.",
+        epilog="Example:\n"
+               "  python3 scripts/quant-port/validate-registry.py work/registry/af-engn-formats.json\n"
+               "  python3 scripts/quant-port/validate-registry.py registry.json --previous registry-old.json",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("registry", type=Path, help="path to af-engn-formats.json to validate (required)")
+    parser.add_argument("--previous", type=Path, help="path to a prior registry JSON for allocation-history checks")
+    parser.add_argument("--source-path", type=Path, help="optional mainline source checkout path to verify against the registry's claimed local_path")
     args = parser.parse_args()
     try:
         with args.registry.open(encoding="utf-8") as stream:
             data = json.load(stream)
+        if args.source_path is not None:
+            source = data["sources"][0]
+            claimed = Path(source["local_path"])
+            if claimed != args.source_path and str(args.source_path) not in (str(claimed), str(claimed.resolve())):
+                raise ValueError(f"registry claims local_path {claimed!r} but --source-path {args.source_path!r} was supplied")
+            if not args.source_path.is_dir():
+                raise ValueError(f"--source-path {args.source_path!r} is not a directory")
         validate(data)
         if args.previous:
             with args.previous.open(encoding="utf-8") as stream:

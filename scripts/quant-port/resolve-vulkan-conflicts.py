@@ -11,7 +11,7 @@ structure and union the type lists from both sides.
 import re
 import sys
 
-MARK = ">>>>>>> f9012c9da"
+MARK_PREFIX = ">>>>>>>"
 IQ = re.compile(r"GGML_TYPE_IQ[0-9]+_[A-Z]+")
 
 
@@ -25,8 +25,9 @@ def union_types(a, b):
     return seen
 
 
-def resolve(path):
-    src = open(path).read()
+def resolve(path, marker):
+    with open(path, encoding="utf-8") as stream:
+        src = stream.read()
     out = []
     pos = 0
     count = 0
@@ -36,9 +37,9 @@ def resolve(path):
             out.append(src[pos:])
             break
         j = src.find("=======", i)
-        k = src.find(MARK, j)
+        k = src.find(marker, j) if j >= 0 else -1
         if j < 0 or k < 0:
-            raise SystemExit("malformed conflict near offset %d" % i)
+            raise SystemExit("malformed conflict near offset %d (expected %r)" % (i, marker))
         end = src.index("\n", k) + 1
         head = src[i + len("<<<<<<< HEAD"):j]
         theirs = src[j + len("======="):k]
@@ -79,4 +80,7 @@ def resolve(path):
 
 
 if __name__ == "__main__":
-    resolve(sys.argv[1])
+    if len(sys.argv) < 3:
+        print(f"usage: {sys.argv[0]} <path> <conflict-marker>", file=sys.stderr)
+        sys.exit(2)
+    resolve(sys.argv[1], sys.argv[2])

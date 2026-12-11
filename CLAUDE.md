@@ -2,7 +2,7 @@ IMPORTANT: Ensure you’ve thoroughly reviewed the [AGENTS.md](AGENTS.md) file b
 
 ## `af-engn` Fork: Upstream Sync & Backports
 
-This repo is the private `af-engn` fork of `llama.cpp`. Keep `main` layered as `upstream/master` -> permanent `af-engn` commits -> temporary `backport(pr:...)` commits tracked in [BACKPORTS.md](BACKPORTS.md).
+This repo is the public `af-engn` fork of `llama.cpp`. Keep `main` layered as `upstream/master` -> permanent `af-engn` commits -> temporary `backport(pr:...)` commits tracked in [BACKPORTS.md](BACKPORTS.md).
 
 When syncing with `upstream/master`:
 1. `git fetch upstream --tags`
