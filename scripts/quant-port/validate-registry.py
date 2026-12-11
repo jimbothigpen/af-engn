@@ -154,7 +154,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="Validate the af-engn format registry.",
         epilog="Example:\n"
-               "  python3 scripts/quant-port/validate-registry.py work/registry/af-engn-formats.json\n"
+               "  python3 scripts/quant-port/validate-registry.py path/to/af-engn-formats.json\n"
                "  python3 scripts/quant-port/validate-registry.py registry.json --previous registry-old.json",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("registry", type=Path, help="path to af-engn-formats.json to validate (required)")
