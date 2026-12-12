@@ -9,3 +9,4 @@ ggml-common.h
 !peg-parser
 !iq2_k/
 !iq3_k/
+!iq5_k/
