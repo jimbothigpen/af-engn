@@ -61,8 +61,11 @@ static bool is_af_type(ggml_type type) {
     return type >= GGML_TYPE_IQ4_K && type <= GGML_TYPE_Q8_KV;
 }
 
+static bool has_encoder(const ggml_type_traits * qfns, const ggml_type_traits_cpu * qfns_cpu) {
+    return qfns_cpu && (qfns_cpu->from_float || qfns->from_float_ref);
+}
+
 // encode one row: CPU from_float when set, else the chunk path
-// (all af types have CPU from_float == NULL)
 static void quantize_row(const ggml_type_traits_cpu * qfns_cpu,
                          ggml_type type, const float * test_data, uint8_t * dst, size_t test_size) {
     if (qfns_cpu->from_float) {
@@ -150,13 +153,21 @@ static float af_dequantized_dot_error(const ggml_type_traits * qfns, const ggml_
         y_f32 = y_out.data();
     }
 
+    if (!std::all_of(x_out.begin(), x_out.end(), [](float value) { return std::isfinite(value); }) ||
+        !std::all_of(y_f32, y_f32 + test_size, [](float value) { return std::isfinite(value); })) {
+        return INFINITY;
+    }
+
     const float ref = dot_product(x_out.data(), y_f32, test_size);
 
     float result = INFINITY;
     qfns_cpu->vec_dot(test_size, &result, 0, xq.data(), 0, y_ptr, 0, 1);
 
-    const float rel_err = std::fabs(result - ref) / std::max(1.0f, std::fabs(ref));
-    return std::isfinite(rel_err) ? rel_err : INFINITY;
+    if (!std::isfinite(ref) || !std::isfinite(result)) {
+        return INFINITY;
+    }
+
+    return std::fabs(result - ref) / std::max(1.0f, std::fabs(ref));
 }
 
 // total dot product error
@@ -208,19 +219,17 @@ static float dot_product_error(const ggml_type_traits_cpu * qfns_cpu, ggml_type 
     return std::max({err(result[0], ref00), err(result[1], ref10), err(result[bs], ref01), err(result[bs + 1], ref11)});
 }
 
-// Fixed named exclusion list for the five metrics this test cannot decide alone.
+// Fixed named exclusion list for metrics this test cannot decide alone.
 // Each needs an oracle (codec spec or independent reference) before it can be
 // gated. Printed (not silently tolerated), and must be reduced to zero once an
 // oracle lands. Measured values against the current test data:
 // - iq2_kt abs: 0.007600 (2-bit limit 0.0075)
 // - iq3_kt abs: 0.004605 (3-bit limit 0.004)
 // - iq4_kt abs: 0.003292 (4-bit limit 0.002)
-// - tqk6   dot: 0.164256 (ternary dot limit 0.15)
 // - q6_0   ref: 0.000334 (chunk/ref are two different algorithms)
 enum {
     AF_PENDING_ABS,
     AF_PENDING_REF,
-    AF_PENDING_DOT,
 };
 
 static bool pending_oracle(ggml_type type, int metric) {
@@ -229,9 +238,6 @@ static bool pending_oracle(ggml_type type, int metric) {
     }
     if (metric == AF_PENDING_REF) {
         return type == GGML_TYPE_Q6_0;
-    }
-    if (metric == AF_PENDING_DOT) {
-        return type == GGML_TYPE_TQK6;
     }
     return false;
 }
@@ -421,45 +427,66 @@ static int test_vec_dot_q(bool verbose) {
     generate_data(3.0, test_data3.size(), test_data3.data(), 1.0f);
     generate_data(4.0, test_data4.size(), test_data4.data(), 1.5f);
 
-    int af_total = 0;
+    int af_expected = 0;
     int af_checked = 0;
 
     for (int i = 0; i < GGML_TYPE_COUNT; i++) {
         ggml_type type = (ggml_type) i;
         const auto * qfns = ggml_get_type_traits(type);
         const auto * qfns_cpu = ggml_get_type_traits_cpu(type);
+        const bool is_af = is_af_type(type);
+
+        if (is_af) {
+            af_expected++;
+        }
 
         // deprecated - skip
         if (qfns->blck_size == 0) {
+            if (is_af) {
+                printf("%5s coverage:                    FAILED (deprecated type)\n", ggml_type_name(type));
+                num_failed++;
+            }
             continue;
         }
 
-        const bool is_af = is_af_type(type);
-
-        // same predicate used below to run the checks, so af_checked/af_total match
-        const bool can_encode = qfns_cpu->from_float || (qfns->from_float_ref && qfns_cpu->vec_dot);
-        const bool checkable = can_encode && qfns->to_float;
         if (is_af) {
-            af_total += checkable;
+            const auto * operand_qfns_cpu = qfns_cpu ? ggml_get_type_traits_cpu(qfns_cpu->vec_dot_type) : nullptr;
+            bool missing = false;
+            if (!has_encoder(qfns, qfns_cpu)) {
+                printf("%5s coverage:                    FAILED (no encoder)\n", ggml_type_name(type));
+                missing = true;
+            }
+            if (!qfns->to_float) {
+                printf("%5s coverage:                    FAILED (no decoder)\n", ggml_type_name(type));
+                missing = true;
+            }
+            if (!qfns->from_float_ref) {
+                printf("%5s coverage:                    FAILED (no reference encoder)\n", ggml_type_name(type));
+                missing = true;
+            }
+            if (!qfns_cpu || !qfns_cpu->vec_dot) {
+                printf("%5s coverage:                    FAILED (no vec_dot)\n", ggml_type_name(type));
+                missing = true;
+            }
+            if (!operand_qfns_cpu || !has_encoder(ggml_get_type_traits(qfns_cpu->vec_dot_type), operand_qfns_cpu)) {
+                printf("%5s coverage:                    FAILED (no operand encoder)\n", ggml_type_name(type));
+                missing = true;
+            }
+            if (missing) {
+                num_failed++;
+                continue;
+            }
         }
 
+        const bool checkable = has_encoder(qfns, qfns_cpu) && qfns->to_float && qfns_cpu->vec_dot;
         if (!checkable) {
-            if (is_af && verbose) {
-                if (!qfns->from_float_ref) printf("%5s skip: no from_float_ref\n", ggml_type_name(type));
-                if (!qfns->to_float)         printf("%5s skip: no to_float\n", ggml_type_name(type));
-                if (!qfns_cpu->vec_dot)       printf("%5s skip: no vec_dot\n", ggml_type_name(type));
-            }
             continue;
         }
 
         printf("Testing %s\n", ggml_type_name(type));
         ggml_quantize_init(type);
 
-        if (is_af) {
-            af_checked++;
-        }
-
-        // per-type abs limit: existing non-af constants, plus the sec-3 af family table
+        // per-type abs limit: existing non-af constants and af family limits
         float max_quantization_error = MAX_QUANTIZATION_TOTAL_ERROR;
         if (type == GGML_TYPE_Q1_0)    max_quantization_error = MAX_QUANTIZATION_TOTAL_ERROR_BINARY;
         else if (type == GGML_TYPE_TQ1_0)   max_quantization_error = MAX_QUANTIZATION_TOTAL_ERROR_TERNARY;
@@ -532,46 +559,37 @@ static int test_vec_dot_q(bool verbose) {
 
         const bool af_abs_pending = pending_oracle(type, AF_PENDING_ABS);
         const float total_error = total_quantization_error(qfns, qfns_cpu, type, test_size, test_data.data());
-        if (af_abs_pending) {
+        const bool total_finite = std::isfinite(total_error);
+        const bool total_failed = !total_finite || (!af_abs_pending && !(total_error < max_quantization_error));
+        num_failed += total_failed;
+        if (af_abs_pending && total_finite) {
             printf("%5s absolute quantization error:    PENDING ORACLE (%f)\n", ggml_type_name(type), total_error);
-        } else {
-            const bool finite = std::isfinite(total_error);
-            const bool failed = !finite || !(total_error < max_quantization_error);
-            num_failed += failed;
-            if (failed || verbose) {
-                printf("%5s absolute quantization error:    %s (%f)\n", ggml_type_name(type),
-                       !finite ? "NONFINITE" : RESULT_STR[failed], total_error);
-            }
+        } else if (total_failed || verbose) {
+            printf("%5s absolute quantization error:    %s (%f)\n", ggml_type_name(type),
+                   !total_finite ? "NONFINITE" : RESULT_STR[total_failed], total_error);
         }
 
         const float reference_error = reference_quantization_error(qfns, qfns_cpu, type, test_size, test_data.data());
-        if (pending_oracle(type, AF_PENDING_REF)) {
-            // q6_0 ref: chunk (weighted-RMSE optimum) vs ref (single-pass) are
-            // two different algorithms; 0.000334 is algorithmic divergence
+        const bool reference_pending = pending_oracle(type, AF_PENDING_REF);
+        const bool reference_finite = std::isfinite(reference_error);
+        const bool reference_failed = !reference_finite || (!reference_pending && !(reference_error < MAX_QUANTIZATION_REFERENCE_ERROR));
+        num_failed += reference_failed;
+        if (reference_pending && reference_finite) {
             printf("%5s reference implementation error: PENDING ORACLE (%f)\n", ggml_type_name(type), reference_error);
-        } else {
-            const bool finite = std::isfinite(reference_error);
-            const bool failed = !finite || !(reference_error < MAX_QUANTIZATION_REFERENCE_ERROR);
-            num_failed += failed;
-            if (failed || verbose) {
-                printf("%5s reference implementation error: %s (%f)\n", ggml_type_name(type),
-                       !finite ? "NONFINITE" : RESULT_STR[failed], reference_error);
-            }
+        } else if (reference_failed || verbose) {
+            printf("%5s reference implementation error: %s (%f)\n", ggml_type_name(type),
+                   !reference_finite ? "NONFINITE" : RESULT_STR[reference_failed], reference_error);
         }
 
         if (is_af && qfns_cpu->vec_dot_type != GGML_TYPE_Q8_1) {
             // kernel-arithmetic dot check: vec_dot vs float dot of dequantized inputs
             const float dot_error = af_dequantized_dot_error(qfns, qfns_cpu, type, test_size, test_data.data(), test_data2.data());
-            if (pending_oracle(type, AF_PENDING_DOT)) {
-                printf("%5s dot product error:              PENDING ORACLE (%f)\n", ggml_type_name(type), dot_error);
-            } else {
-                const bool finite = std::isfinite(dot_error);
-                const bool failed = !finite || !(dot_error < AF_DOT_RELATIVE_TOLERANCE);
-                num_failed += failed;
-                if (failed || verbose) {
-                    printf("%5s dot product error:              %s (%f)\n", ggml_type_name(type),
-                           !finite ? "NONFINITE" : RESULT_STR[failed], dot_error);
-                }
+            const bool finite = std::isfinite(dot_error);
+            const bool failed = !finite || !(dot_error < AF_DOT_RELATIVE_TOLERANCE);
+            num_failed += failed;
+            if (failed || verbose) {
+                printf("%5s dot product error:              %s (%f)\n", ggml_type_name(type),
+                       !finite ? "NONFINITE" : RESULT_STR[failed], dot_error);
             }
         } else {
             // non-af types and iq1_bn/iq2_bn (Q8_1 operand): existing mixed
@@ -624,10 +642,14 @@ static int test_vec_dot_q(bool verbose) {
                        !finite ? "NONFINITE" : RESULT_STR[failed], vec_dot_error_nrc2);
             }
         }
+
+        if (is_af) {
+            af_checked++;
+        }
     }
 
-    printf("af types checked: %d/%d\n", af_checked, af_total);
-    if (af_checked != af_total) {
+    printf("af types checked: %d/%d\n", af_checked, af_expected);
+    if (af_expected != 30 || af_checked != af_expected) {
         num_failed++;
     }
 
