@@ -120,8 +120,7 @@ static float dot_product(const float * a1, const float * a2, size_t test_size) {
 // compared against the vec_dot output with relative tolerance
 // against max(1, |ref|). Independent of codec quality; isolates kernel bugs.
 // y dequant: trait to_float for Q8_0/F32 operand types, dequantize_row_q8_K
-// for the 15 Q8_K-operand types. iq1_bn/iq2_bn (Q8_1 operand) have no
-// exposed dequant and stay on the existing mixed metric (PENDING ORACLE).
+// for the 15 Q8_K-operand types, inline dequant for Q8_1-operand types.
 static float af_dequantized_dot_error(const ggml_type_traits * qfns, const ggml_type_traits_cpu * qfns_cpu,
                                      ggml_type type, size_t test_size,
                                      const float * test_data1, const float * test_data2) {
@@ -137,7 +136,7 @@ static float af_dequantized_dot_error(const ggml_type_traits * qfns, const ggml_
     quantize_row(qfns_cpu, type, test_data1, xq.data(), test_size);
     qfns->to_float(xq.data(), x_out.data(), test_size);
 
-    // y side: q8_K/q8_0 operand kernels read encoded y; f32-operand kernels
+    // y side: q8_K/q8_0/q8_1 operand kernels read encoded y; f32-operand kernels
     // read the raw float y directly (no encode)
     const void * y_ptr = static_cast<const void *>(test_data2);
     const float * y_f32 = test_data2;
@@ -149,6 +148,18 @@ static float af_dequantized_dot_error(const ggml_type_traits * qfns, const ggml_
     } else if (y_type == GGML_TYPE_Q8_0) {
         quantize_row(vdot_cpu, y_type, test_data2, yq.data(), test_size);
         vdot->to_float(yq.data(), y_out.data(), test_size);
+        y_ptr = yq.data();
+        y_f32 = y_out.data();
+    } else if (y_type == GGML_TYPE_Q8_1) {
+        quantize_row(vdot_cpu, y_type, test_data2, yq.data(), test_size);
+        const block_q8_1 * blk = (const block_q8_1 *) yq.data();
+        const int nblocks = (int) test_size / QK8_1;
+        for (int b = 0; b < nblocks; b++) {
+            const float d = ggml_fp16_to_fp32(blk[b].d);
+            for (int i = 0; i < QK8_1; i++) {
+                y_out[b * QK8_1 + i] = d * blk[b].qs[i];
+            }
+        }
         y_ptr = yq.data();
         y_f32 = y_out.data();
     }
@@ -581,7 +592,7 @@ static int test_vec_dot_q(bool verbose) {
                    !reference_finite ? "NONFINITE" : RESULT_STR[reference_failed], reference_error);
         }
 
-        if (is_af && qfns_cpu->vec_dot_type != GGML_TYPE_Q8_1) {
+        if (is_af) {
             // kernel-arithmetic dot check: vec_dot vs float dot of dequantized inputs
             const float dot_error = af_dequantized_dot_error(qfns, qfns_cpu, type, test_size, test_data.data(), test_data2.data());
             const bool finite = std::isfinite(dot_error);
@@ -592,8 +603,7 @@ static int test_vec_dot_q(bool verbose) {
                        !finite ? "NONFINITE" : RESULT_STR[failed], dot_error);
             }
         } else {
-            // non-af types and iq1_bn/iq2_bn (Q8_1 operand): existing mixed
-            // dot-vs-original metric with existing constants, unchanged
+            // non-af types: existing mixed dot-vs-original metric, unchanged
             const float vec_dot_error = dot_product_error(qfns_cpu, type, test_size, test_data.data(), test_data2.data(), nullptr, nullptr, 1);
             const float max_allowed_error =
                 type == GGML_TYPE_Q2_K || type == GGML_TYPE_IQ2_XS || type == GGML_TYPE_IQ2_XXS ||
@@ -605,8 +615,6 @@ static int test_vec_dot_q(bool verbose) {
                 ? MAX_DOT_PRODUCT_ERROR_TERNARY
                 : type == GGML_TYPE_NVFP4
                 ? MAX_DOT_PRODUCT_ERROR_FP4
-                : is_af
-                ? MAX_DOT_PRODUCT_ERROR_TERNARY
                 : MAX_DOT_PRODUCT_ERROR;
             const bool finite = std::isfinite(vec_dot_error);
             const bool failed = !finite || !(vec_dot_error < max_allowed_error);
@@ -614,10 +622,6 @@ static int test_vec_dot_q(bool verbose) {
             if (failed || verbose) {
                 printf("%5s dot product error:              %s (%f)\n", ggml_type_name(type),
                        !finite ? "NONFINITE" : RESULT_STR[failed], vec_dot_error);
-            }
-            // iq1_bn/iq2_bn dot: Q8_1 dequant not exposed; cannot run kernel check
-            if (is_af) {
-                printf("%5s dot product error:              PENDING ORACLE (q8_1 dequant not exposed)\n", ggml_type_name(type));
             }
         }
 
