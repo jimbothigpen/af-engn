@@ -44,6 +44,30 @@ Enable a backend with the usual upstream flags (`-DGGML_CUDA=ON`,
 - `scripts/quant-port/` — project tooling (format registry validator, Vulkan
   rebase conflict resolver).
 
+## Importing donor I2_S models
+
+`scripts/quant-port/import_i2s.py` converts a GGUF that stores donor-only
+`I2_S` tensors (wire id 36) into a GGUF this fork loads with supported tensor
+types:
+
+```bash
+python3 scripts/quant-port/import_i2s.py INPUT.gguf OUTPUT.gguf [--outtype f32|f16|bf16] [--force]
+```
+
+Limits: the conversion is import-only (no runtime type, wire id, llama ftype
+or kernel is added, and the C++ reader still rejects wire 36). Each I2_S
+tensor needs a multiple of 128 elements and is decoded with its single
+whole-tensor FP32 scale; the four 2-bit codes map to -d, 0, +d, +2d. A
+non-finite scale is rejected, and the decoded values are checked for
+finiteness in the chosen outtype (a value that would overflow to +-inf or NaN
+there rejects the tensor). The 28 unknown trailer bytes are kept verbatim in
+an `i2s_import.trailer.<tensor>` KV. Empty arrays, non-UTF-8 strings and KV
+arrays nested deeper than 64 levels are rejected. Other tensors pass through
+byte-exact only for mainline wire ids below 36; `general.file_type` is set
+from `--outtype`. Tests: `python3 -m pytest scripts/quant-port/test_import_i2s.py`
+(the reader test uses the binary in `LLAMA_GGUF`, else `build/bin/llama-gguf`,
+and is skipped when absent).
+
 ## Upstream sync
 
 The fork is layered as `upstream/master` → permanent fork commits → temporary
