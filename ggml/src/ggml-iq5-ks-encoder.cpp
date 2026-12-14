@@ -23,7 +23,7 @@ static const int8_t iq5nl_values[64] = {
 -124, -112, -101, -90, -81, -72, -63, -55, -48, -41, -34, -28, -22, -16, -10, -4,  1, 7, 13, 19, 25, 31, 38, 45, 53, 61, 70, 79, 89, 99, 111, 123,
 };
 inline int nearest_int(float fval) {
-assert(fval <= 4194303.f);
+assert(!(fval > 4194303.f));
 float val = fval + 12582912.f;
 int i; memcpy(&i, &val, sizeof(int));
 return (i & 0x007fffff) - 0x00400000;

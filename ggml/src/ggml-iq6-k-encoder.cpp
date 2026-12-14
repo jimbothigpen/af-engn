@@ -89,7 +89,7 @@ static inline ggml_fp16_t ggml_compute_fp32_to_fp16(float fv) {
 #define GGML_FP32_TO_FP16(x) ggml_compute_fp32_to_fp16(x)
 
 static inline int nearest_int(float fval) {
-    assert(fval <= 4194303.f);
+    assert(!(fval > 4194303.f));
     float val = fval + 12582912.f;
     int i; memcpy(&i, &val, sizeof(int));
     return (i & 0x007fffff) - 0x00400000;

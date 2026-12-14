@@ -70,7 +70,7 @@ static inline ggml_fp16_t ggml_compute_fp32_to_fp16(float fv) {
 #define GGML_FP32_TO_FP16(x) ggml_compute_fp32_to_fp16(x)
 
 inline int nearest_int(float fval) {
-    assert(fval <= 4194303.f);
+    assert(!(fval > 4194303.f));
     float val = fval + 12582912.f;
     int i; memcpy(&i, &val, sizeof(int));
     return (i & 0x007fffff) - 0x00400000;
@@ -217,7 +217,7 @@ void quantize_row_iq2_kl_impl(const float * x, void * vy, int n_per_row, const f
                 best = score; ibest = n;
             }
         }
-        GGML_ASSERT(ibest >= 0);
+        if (ibest < 0) ibest = 0;
         return ibest;
     };
 

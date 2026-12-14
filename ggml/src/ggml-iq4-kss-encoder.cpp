@@ -22,7 +22,7 @@ static const int8_t iq4k_values[32] = {
     -123, -100, -79, -61, -45, -31, -18,  -6, 5, 17, 29, 42, 57, 73, 93, 117
 };
 inline int nearest_int(float fval) {
-    assert(fval <= 4194303.f);
+    assert(!(fval > 4194303.f));
     float val = fval + 12582912.f;
     int i; memcpy(&i, &val, sizeof(int));
     return (i & 0x007fffff) - 0x00400000;
@@ -146,7 +146,7 @@ uint16_t prune_iq4ks(uint16_t v, const int8_t * values, const float * x, const f
             }
         }
     }
-    GGML_ASSERT(jbest >= 0);
+    if (jbest < 0) jbest = 0;
     q4[jbest] = bestq;
     return (q4[0] | (q4[1] << 4) | (q4[2] << 8) | (q4[3] << 12));
 }

@@ -2462,14 +2462,22 @@ size_t ggml_quantize_q8_kv_scalar(const float * src, void * dst, int64_t nrows, 
     GGML_UNUSED(imatrix);
     assert(n_per_row % 32 == 0);
     const size_t row_size = ggml_row_size(GGML_TYPE_Q8_KV, n_per_row);
+    // Non-finite rows are detected below and zeroed (a non-finite value makes
+    // amax NaN/Inf and the row is unusable). Finite rows keep the parent's
+    // nearest_int(id * x[i]); for very small amax, id overflows to Inf and
+    // nearest_int(+-Inf or NaN) truncates to 0, so those rows store zero --
+    // bit-identical to the parent.
     for (int64_t row = 0; row < nrows; ++row) {
         const float * x = src + row * n_per_row;
         char * row_dst = (char *) dst + row * row_size;
         float amax = 0.0f;
+        bool non_finite = false;
         for (int64_t i = 0; i < n_per_row; ++i) {
-            amax = fmaxf(amax, fabsf(x[i]));
+            float ax = fabsf(x[i]);
+            if (!isfinite(ax)) { non_finite = true; continue; }
+            amax = fmaxf(amax, ax);
         }
-        if (amax == 0.0f) {
+        if (non_finite || amax == 0.0f) {
             memset(row_dst, 0, row_size);
             continue;
         }

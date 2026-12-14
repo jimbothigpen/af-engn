@@ -14,6 +14,14 @@
 #include <string>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <cerrno>
+#include <cstring>
+#endif
+
 #if defined(_MSC_VER)
 #pragma warning(disable: 4244 4267) // possible loss of data
 #endif
@@ -63,6 +71,152 @@ static bool is_af_type(ggml_type type) {
 
 static bool has_encoder(const ggml_type_traits * qfns, const ggml_type_traits_cpu * qfns_cpu) {
     return qfns_cpu && (qfns_cpu->from_float || qfns->from_float_ref);
+}
+
+// Non-finite rows: a row must be all-NaN, all-+Inf, all--Inf, or a mix of NaN
+// and finite values. Finite types stay untouched by these helpers.
+static void build_af_row_pattern(int kind, std::vector<float> & dst, int n) {
+    switch (kind) {
+        case 0:  std::fill(dst.begin(), dst.end(), NAN);            break;
+        case 1:  std::fill(dst.begin(), dst.end(), INFINITY);        break;
+        case 2:  std::fill(dst.begin(), dst.end(), -INFINITY);       break;
+        default: dst.assign(n, 0.5f);
+                for (int i = 0; i < n; i += 32) dst[i] = NAN;
+                if (n > 5)  dst[5]   = INFINITY;
+                if (n > 100) dst[100] = -INFINITY;
+                break;
+    }
+}
+static const char * AF_ROW_KIND_NAMES[4] = { "nan", "+inf", "-inf", "mix" };
+
+// Direct row-encoder check: every af type's reference encoder must survive all four
+// non-finite row patterns without a sanitizer or crash. The encoders index into
+// tables with a best-candidate index that can be -1 when every candidate score is
+// NaN; guarded sites fall back to 0 so finite output is bit-identical.
+static int test_af_non_finite_direct(bool verbose) {
+    const int n = 256;
+    int total = 0;      // M: af types with a from_float_ref encoder
+    int checked = 0;    // N: af types whose four patterns returned
+    int num_failed = 0;
+    for (int i = GGML_TYPE_IQ4_K; i <= GGML_TYPE_Q8_KV; ++i) {
+        const ggml_type type = (ggml_type) i;
+        const auto * qfns = ggml_get_type_traits(type);
+        if (!qfns->from_float_ref) continue;
+        total++;
+        std::vector<uint8_t> out(ggml_row_size(type, n));
+        for (int kind = 0; kind < 4; ++kind) {
+            std::vector<float> row(n);
+            build_af_row_pattern(kind, row, n);
+            qfns->from_float_ref(row.data(), out.data(), n);
+            if (verbose) {
+                printf("  %-12s %-5s ok\n", ggml_type_name(type), AF_ROW_KIND_NAMES[kind]);
+            }
+        }
+        // A crash or sanitizer report aborts the run before we get here; if all
+        // four patterns of a type returned, count it.
+        checked++;
+    }
+    printf("af non-finite direct checked: %d/%d types (a crash or sanitizer report fails the run)\n", checked, total);
+    if (total != 30 || checked != total) num_failed++;
+    return num_failed;
+}
+
+// ggml_quantize_chunk must reject a non-finite row for af types by aborting
+// through the af-type scan (which is the only code that produces the message
+// "has a non-finite value"). On POSIX, fork a child that calls the chunk
+// encoder. fork() copies the process at the fork point; the child continues
+// inside this function and does not re-run main() or the rest of the suite.
+// To distinguish the scan's abort from an unrelated encoder assert, the
+// child's stderr is redirected into a pipe that the parent reads; the test
+// passes only if the child dies by SIGABRT AND the captured output contains
+// the scan message.
+static bool chunk_rejects_sigabrt(ggml_type type, const std::vector<float> & row, int n, bool verbose) {
+#if defined(_WIN32)
+    (void) type; (void) row; (void) n;
+    (void) verbose;
+    return false;
+#else
+    std::vector<uint8_t> out(ggml_row_size(type, n));
+    int fds[2];
+    if (pipe(fds) != 0) return false;
+    // fork() copies the process's unflushed stdout/stderr buffers; a child
+    // that later aborts would flush that copy and replay the parent's earlier
+    // lines. Flush both streams before forking so the child's copy is empty.
+    fflush(stdout);
+    fflush(stderr);
+    const pid_t pid = fork();
+    if (pid == 0) {
+        // Child: redirect stderr into the pipe, close the read end, call the
+        // encoder, and exit. The parent will close the write end and read the
+        // captured stderr.
+        dup2(fds[1], 2);
+        close(fds[0]);
+        ggml_quantize_chunk(type, row.data(), out.data(), 0, 1, n, nullptr);
+        _exit(0); // unreachable if the scan abort works
+    }
+    if (pid < 0) {
+        // fork failed: release both pipe ends and report FAILED with the reason.
+        close(fds[1]);
+        close(fds[0]);
+        if (verbose) {
+            fprintf(stderr, "  %s chunk non-finite reject: FAILED (fork failed: %s)\n",
+                    ggml_type_name(type), strerror(errno));
+        }
+        return false;
+    }
+    close(fds[1]);
+    // Drain the pipe until the child has written everything and EOF.
+    std::string captured;
+    for (;;) {
+        char buf[512];
+        const ssize_t r = read(fds[0], buf, sizeof(buf));
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) break;
+        captured.append(buf, (size_t) r);
+    }
+    close(fds[0]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) break;
+    }
+    const bool died_sigabrt = WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
+    const bool saw_scan_msg = captured.find("has a non-finite value") != std::string::npos;
+    const bool ok = died_sigabrt && saw_scan_msg;
+    if (verbose || !ok) {
+        printf("  %-12s chunk non-finite reject: %s (sigabrt=%d msg=%d)\n",
+               ggml_type_name(type), ok ? "ok" : "FAILED", (int) died_sigabrt, (int) saw_scan_msg);
+    }
+    return ok;
+#endif
+}
+
+static int test_af_non_finite_chunk(bool verbose) {
+#if defined(_WIN32)
+    (void) verbose;
+    printf("chunk non-finite reject skipped on _WIN32 (fork not available)\n");
+    return 0;
+#else
+    const int n = 256;
+    int total = 0;     // M: af types with a from_float_ref encoder
+    int checked = 0;   // N: children that passed both the SIGABRT and scan-message checks
+    int num_failed = 0;
+    for (int i = GGML_TYPE_IQ4_K; i <= GGML_TYPE_Q8_KV; ++i) {
+        const ggml_type type = (ggml_type) i;
+        const auto * qfns = ggml_get_type_traits(type);
+        if (!qfns->from_float_ref) continue;
+        total++;
+        std::vector<float> row(n, NAN);
+        const bool ok = chunk_rejects_sigabrt(type, row, n, verbose);
+        checked += ok;
+        if (!ok) num_failed++;
+    }
+    printf("af non-finite chunk checked: %d/%d\n", checked, total);
+    if (total != 30 || checked != total || num_failed) num_failed++;
+    return num_failed;
+#endif
 }
 
 // encode one row: CPU from_float when set, else the chunk path
@@ -769,6 +923,8 @@ int main(int argc, char * argv[]) {
     num_failed += test_vec_dot_q(verbose);
     num_failed += test_quantize_imatrix_degenerate(verbose);
     num_failed += test_quantize_imatrix_rows(verbose);
+    num_failed += test_af_non_finite_direct(verbose);
+    num_failed += test_af_non_finite_chunk(verbose);
 
     if (num_failed || verbose) {
         printf("%d tests failed\n", num_failed);

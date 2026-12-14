@@ -115,6 +115,7 @@ public:
             }
             float b=INFINITY; int jb=-1;
             for (int k=0;k<8;++k) if (best[k]<b) { b=best[k]; jb=bi[k]; }
+            if (jb<0) jb=0;
             idx[g]=p.empty()?jb:p[jb];
         }
     }
@@ -164,6 +165,7 @@ void quantize_row_iq3_kt_impl(const float * x, void * vy, int n_per_row,
     float * dptr = (float *)vy;
     block_iq3_kt * y = (block_iq3_kt *)(dptr + 1);
     int best_idx[2*Q::kNg];
+    std::fill(std::begin(best_idx), std::end(best_idx), 0);
     auto& quantizer = iq3kt_quantizer();
     int nblock = (n_per_row + 255)/256;
 
@@ -188,10 +190,16 @@ void quantize_row_iq3_kt_impl(const float * x, void * vy, int n_per_row,
             const float * xb = xbl + Q::kBlockSize*ib;
             const float * weight = all_weights + ibl*Q::kSuperBlockSize + ib*Q::kBlockSize;
             float amax = 0;
+            bool has_non_finite = false;
             for (int j=0;j<Q::kBlockSize;++j) {
                 float ax=std::abs(xb[j]); xaux[j]=ax; amax=std::max(amax,ax);
+                if (!std::isfinite(ax)) has_non_finite = true;
             }
-            if (amax < 1e-16f) { scales[ib]=0.0f; continue; }
+            if (amax < 1e-16f) {
+                scales[ib]=0.0f;
+                std::memset(qtmp+ibl*Q::kSuperBlockSize+ib*Q::kBlockSize,0,Q::kBlockSize*sizeof(float));
+                continue;
+            }
 
             float scale_0 = std::max(84.f, 123.f*amax/amax_row);
             float best = 0;
@@ -208,6 +216,14 @@ void quantize_row_iq3_kt_impl(const float * x, void * vy, int n_per_row,
                 }
             }
             if (!found_solution) {
+                if (has_non_finite) {
+                    // non-finite source (NaN/Inf) makes every candidate score NaN so no
+                    // scale is selected. Emit a zero-scale block instead of aborting so the
+                    // encoder stays safe.
+                    scales[ib]=0.0f;
+                    std::memset(qtmp+ibl*Q::kSuperBlockSize+ib*Q::kBlockSize,0,Q::kBlockSize*sizeof(float));
+                    continue;
+                }
                 fprintf(stderr,"quantize_row_iq3_kt_impl: failed to find solution for a block\n");
                 abort();
             }

@@ -104,7 +104,7 @@ private:
                 }
             }
             for (int j = 0; j < kNneighbour; ++j) {
-                assert(ibest[j] >= 0);
+                if (ibest[j] < 0) ibest[j] = 0;
                 lists[ibest[j]].push_back(i);
                 which[kNneighbour*i + j] = ibest[j];
             }
@@ -163,7 +163,15 @@ public:
             int u = 0, s = 1;
             for (int k = 0; k < kGroupSize; ++k) { v[k] = id*x[kGroupSize*g + k]; u += s*bin5(v[k]); s *= 5; }
             const auto & p = lists[u];
-            assert(!p.empty() && p.size() % 8 == 0);
+            if (p.empty()) {
+                // Empty cluster list (possible when the donor leaves a cluster
+                // with no points, e.g. u=0 or u=624); emit the zero index and
+                // skip the search so no build reads p[0] of an empty vector.
+                // This must run before the non-empty assert.
+                idx[g] = 0;
+                continue;
+            }
+            assert(p.size() % 8 == 0);
             const float * cv = cvals[u].data();
             const int np = int(p.size());
             float best[8]; int bi[8];
@@ -183,7 +191,7 @@ public:
             }
             float b = INFINITY; int jb = -1;
             for (int L = 0; L < 8; ++L) if (best[L] < b) { b = best[L]; jb = bi[L]; }
-            assert(jb >= 0);
+            if (jb < 0) jb = 0;
             idx[g] = p[jb];
         }
     }

@@ -8637,6 +8637,21 @@ size_t ggml_quantize_chunk(
     const size_t start_row = start / n_per_row;
     const size_t row_size  = ggml_row_size(type, n_per_row);
 
+    // af types: scan the source rows and reject any non-finite value. Third-party
+    // weights are untrusted input; encoders do not handle Inf/NaN and would
+    // index out of bounds. Upstream types keep their existing behaviour.
+    if (type >= GGML_TYPE_IQ4_K && type <= GGML_TYPE_Q8_KV) {
+        for (int64_t i = 0; i < n; ++i) {
+            if (!isfinite(src[start + i])) {
+                const int64_t row = i / n_per_row;
+                const int64_t col = i % n_per_row;
+                GGML_LOG_ERROR("%s: %s has a non-finite value at row %" PRId64 ", column %" PRId64 "; refusing to encode\n",
+                    __func__, ggml_type_name(type), row, col);
+                GGML_ABORT("non-finite input");
+            }
+        }
+    }
+
     size_t result = 0;
 
     switch (type) {
