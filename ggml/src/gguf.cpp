@@ -824,8 +824,12 @@ info.t.type = GGML_TYPE_TQP6;
                 break;
             }
 
-            // check that the size of the tensor in bytes is representable
-            if (ok && uint64_t(ggml_nelements(&info.t)/ggml_blck_size(info.t.type)) > SIZE_MAX/ggml_type_size(info.t.type)) {
+            // check that the first row cannot overflow: ggml_row_size computes
+            // row_meta_size + type_size*ne[0]/blck_size, multiplying before dividing,
+            // so on 64-bit hosts type_size*ne[0] must fit in size_t. The bound is exact
+            // for that path and conservative for KT types and 32-bit hosts, where it only
+            // rejects rows far wider than any real tensor.
+            if (uint64_t(info.t.ne[0]) > (uint64_t(SIZE_MAX) - uint64_t(ggml_row_meta_size(info.t.type)))/uint64_t(type_size)) {
                 GGML_LOG_ERROR("%s: tensor '%s' with shape (%" PRIi64 ", %" PRIi64 ", %" PRIi64 ", %" PRIi64 ") has a size in bytes > %zu\n",
                     __func__, info.t.name, info.t.ne[0], info.t.ne[1], info.t.ne[2], info.t.ne[3], SIZE_MAX);
                 ok = false;
@@ -835,8 +839,40 @@ info.t.type = GGML_TYPE_TQP6;
             // calculate byte offsets given the tensor shape and type
             info.t.nb[0] = type_size;
             info.t.nb[1] = ggml_row_size(info.t.type, info.t.ne[0]);
-            for (int j = 2; j < GGML_MAX_DIMS; ++j) {
-                info.t.nb[j] = info.t.nb[j - 1]*info.t.ne[j - 1];
+
+            const bool zero_dim = info.t.ne[0] == 0 || info.t.ne[1] == 0 || info.t.ne[2] == 0 || info.t.ne[3] == 0;
+
+            if (zero_dim) {
+                // zero-element tensors are valid; ggml_nbytes returns 0, so never overflow.
+                // set the strides the same way as before, without the overflow checks.
+                for (int j = 2; j < GGML_MAX_DIMS; ++j) {
+                    info.t.nb[j] = info.t.nb[j - 1]*info.t.ne[j - 1];
+                }
+            } else {
+                // check that the tensor size in bytes is representable without wrapping,
+                // accounting for per-row metadata (ggml_row_size already includes it).
+                // use 64-bit arithmetic so a truncated dimension cannot sneak through on 32-bit
+                uint64_t nbytes = info.t.nb[1];
+                for (int j = 1; ok && j < GGML_MAX_DIMS; ++j) {
+                    const uint64_t units = uint64_t(info.t.ne[j]);
+                    if (units != 0 && nbytes > uint64_t(SIZE_MAX)/units) {
+                        GGML_LOG_ERROR("%s: tensor '%s' with shape (%" PRIi64 ", %" PRIi64 ", %" PRIi64 ", %" PRIi64 ") has a size in bytes > %zu\n",
+                            __func__, info.t.name, info.t.ne[0], info.t.ne[1], info.t.ne[2], info.t.ne[3], SIZE_MAX);
+                        ok = false;
+                        break;
+                    }
+                    nbytes *= units;
+                    if (j + 1 < GGML_MAX_DIMS) {
+                        info.t.nb[j + 1] = size_t(nbytes);
+                    }
+                }
+
+                // reject the tensor if ggml_nbytes disagrees with the checked total
+                if (ok && nbytes != uint64_t(ggml_nbytes(&info.t))) {
+                    GGML_LOG_ERROR("%s: tensor '%s' has nbytes (%zu) that disagrees with size computed from row metadata (%" PRIu64 ")\n",
+                        __func__, info.t.name, ggml_nbytes(&info.t), nbytes);
+                    ok = false;
+                }
             }
         }
         if (!ok) {

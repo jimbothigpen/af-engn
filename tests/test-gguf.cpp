@@ -42,6 +42,9 @@ enum handcrafted_file_type {
     HANDCRAFTED_TENSORS_NE_TOO_BIG         =  40 + offset_has_tensors,
     HANDCRAFTED_TENSORS_NBYTES_TOO_BIG     =  45 + offset_has_tensors,
     HANDCRAFTED_TENSORS_NBYTES_PAD_WRAP    =  46 + offset_has_tensors,
+    HANDCRAFTED_TENSORS_ROW_META_OVERFLOW  =  47 + offset_has_tensors,
+    HANDCRAFTED_TENSORS_ROW_META_OVERFLOW_DIM2 =  48 + offset_has_tensors,
+    HANDCRAFTED_TENSORS_ROW_SIZE_OVERFLOW =  49 + offset_has_tensors,
     HANDCRAFTED_TENSORS_BAD_TYPE           =  50 + offset_has_tensors,
     HANDCRAFTED_TENSORS_BAD_OFFSET         =  60 + offset_has_tensors,
     HANDCRAFTED_TENSORS_DUPLICATE_NAME     =  70 + offset_has_tensors,
@@ -50,6 +53,8 @@ enum handcrafted_file_type {
     HANDCRAFTED_TENSORS_INCONSISTENT_ALIGN =  80 + offset_has_tensors,
     HANDCRAFTED_TENSORS_SUCCESS            = 800 + offset_has_tensors,
     HANDCRAFTED_TENSORS_CUSTOM_ALIGN       = 810 + offset_has_tensors,
+    HANDCRAFTED_TENSORS_ROW_META_ZERO_DIM  = 811 + offset_has_tensors,
+    HANDCRAFTED_TENSORS_ZERO_DIM_AFTER_HUGE = 812 + offset_has_tensors,
 
     HANDCRAFTED_DATA_NOT_ENOUGH_DATA       =  10 + offset_has_data,
     HANDCRAFTED_DATA_BAD_ALIGN             =  15 + offset_has_data,
@@ -85,6 +90,9 @@ static std::string handcrafted_file_type_name(const enum handcrafted_file_type h
         case HANDCRAFTED_TENSORS_NE_TOO_BIG:         return "TENSORS_NE_TOO_BIG";
         case HANDCRAFTED_TENSORS_NBYTES_TOO_BIG:     return "TENSORS_NBYTES_TOO_BIG";
         case HANDCRAFTED_TENSORS_NBYTES_PAD_WRAP:    return "TENSORS_NBYTES_PAD_WRAP";
+        case HANDCRAFTED_TENSORS_ROW_META_OVERFLOW:  return "TENSORS_ROW_META_OVERFLOW";
+        case HANDCRAFTED_TENSORS_ROW_META_OVERFLOW_DIM2: return "TENSORS_ROW_META_OVERFLOW_DIM2";
+        case HANDCRAFTED_TENSORS_ROW_SIZE_OVERFLOW: return "TENSORS_ROW_SIZE_OVERFLOW";
         case HANDCRAFTED_TENSORS_BAD_TYPE:           return "TENSORS_BAD_TYPE";
         case HANDCRAFTED_TENSORS_BAD_OFFSET:         return "TENSORS_BAD_OFFSET";
         case HANDCRAFTED_TENSORS_DUPLICATE_NAME:     return "TENSORS_DUPLICATE_NAME";
@@ -93,6 +101,8 @@ static std::string handcrafted_file_type_name(const enum handcrafted_file_type h
         case HANDCRAFTED_TENSORS_INCONSISTENT_ALIGN: return "TENSORS_INCONSISTENT_ALIGN";
         case HANDCRAFTED_TENSORS_SUCCESS:            return "TENSORS_SUCCESS";
         case HANDCRAFTED_TENSORS_CUSTOM_ALIGN:       return "TENSORS_CUSTOM_ALIGN";
+        case HANDCRAFTED_TENSORS_ROW_META_ZERO_DIM:  return "TENSORS_ROW_META_ZERO_DIM";
+        case HANDCRAFTED_TENSORS_ZERO_DIM_AFTER_HUGE: return "TENSORS_ZERO_DIM_AFTER_HUGE";
 
         case HANDCRAFTED_DATA_NOT_ENOUGH_DATA:       return "DATA_NOT_ENOUGH_DATA";
         case HANDCRAFTED_DATA_BAD_ALIGN:             return "DATA_BAD_ALIGN";
@@ -263,6 +273,26 @@ static FILE * get_handcrafted_file(const unsigned int seed, const enum handcraft
         tensor_configs[0] = { GGML_TYPE_F32, { 4, INT64_C(1073741823), INT64_C(1073741825), 1 } };
     }
 
+    if (hft == HANDCRAFTED_TENSORS_ROW_META_OVERFLOW) {
+        tensor_configs.resize(1);
+        // F8_E4M3_KS has blck 1, type_size 1 and 16 row-meta bytes, so row size is 17:
+        // 17 * ne[1] wraps past SIZE_MAX and the old check (row-meta blind) missed it.
+        tensor_configs[0] = { GGML_TYPE_F8_E4M3_KS, { 1, INT64_C(1085102592571150096), 1, 1 } };
+    }
+
+    if (hft == HANDCRAFTED_TENSORS_ROW_META_OVERFLOW_DIM2) {
+        tensor_configs.resize(1);
+        // same row size, but the wrap is only reached through ne[2] to exercise the per-dimension checks
+        tensor_configs[0] = { GGML_TYPE_F8_E4M3_KS, { 1, 1, INT64_C(1085102592571150096), 1 } };
+    }
+
+    if (hft == HANDCRAFTED_TENSORS_ROW_SIZE_OVERFLOW) {
+        tensor_configs.resize(1);
+        // F32 with ne[0] = 2^62: type_size*ne[0] wraps before ggml_row_size divides,
+        // so the first row would compute as 0 bytes without the row-size guard
+        tensor_configs[0] = { GGML_TYPE_F32, { INT64_C(1) << 62, 1, 1, 1 } };
+    }
+
     if (hft == HANDCRAFTED_HEADER_BAD_N_TENSORS) {
         const uint64_t n_tensors = -1;
         helper_write(file, n_tensors);
@@ -284,6 +314,9 @@ static FILE * get_handcrafted_file(const unsigned int seed, const enum handcraft
             n_kv += 1;
         } else if (hft == HANDCRAFTED_HEADER_BAD_N_KV) {
             n_kv = -1;
+        }
+        if (hft == HANDCRAFTED_TENSORS_ROW_META_OVERFLOW || hft == HANDCRAFTED_TENSORS_ROW_META_OVERFLOW_DIM2 || hft == HANDCRAFTED_TENSORS_ROW_META_ZERO_DIM) {
+            n_kv += 1;
         }
         helper_write(file, n_kv);
     }
@@ -384,6 +417,18 @@ static FILE * get_handcrafted_file(const unsigned int seed, const enum handcraft
         helper_write(file, alignment);
     }
 
+    if (hft == HANDCRAFTED_TENSORS_ROW_META_OVERFLOW || hft == HANDCRAFTED_TENSORS_ROW_META_OVERFLOW_DIM2 || hft == HANDCRAFTED_TENSORS_ROW_META_ZERO_DIM) {
+        // mark the af-engn dialect so wire type 1051 (F8_E4M3_KS) is accepted
+        const std::string af_key = "af_engn.format_version";
+        const uint64_t af_n = af_key.length();
+        helper_write(file, af_n);
+        helper_write(file, af_key.data(), af_n);
+        const int32_t af_type = int32_t(GGUF_TYPE_UINT32);
+        helper_write(file, af_type);
+        const uint32_t af_val = 1;
+        helper_write(file, af_val);
+    }
+
     if (hft < offset_has_tensors) {
         while (ftell(file) % alignment != 0) {
             const char pad = 0;
@@ -404,8 +449,15 @@ static FILE * get_handcrafted_file(const unsigned int seed, const enum handcraft
 
     uint64_t offset = 0;
     for (int i = 0; i < int(tensor_configs.size()); ++i) {
-        const ggml_type                          type  = hft == HANDCRAFTED_TENSORS_NBYTES_TOO_BIG ? GGML_TYPE_I64 : tensor_configs[i].first;
-        const std::array<int64_t, GGML_MAX_DIMS> shape = tensor_configs[i].second;
+        const ggml_type type = hft == HANDCRAFTED_TENSORS_NBYTES_TOO_BIG ? GGML_TYPE_I64 :
+                               hft == HANDCRAFTED_TENSORS_ROW_META_ZERO_DIM ? GGML_TYPE_F8_E4M3_KS :
+                               hft == HANDCRAFTED_TENSORS_ZERO_DIM_AFTER_HUGE ? GGML_TYPE_F32 :
+                               tensor_configs[i].first;
+        const std::array<int64_t, GGML_MAX_DIMS> shape = hft == HANDCRAFTED_TENSORS_ROW_META_ZERO_DIM ?
+            std::array<int64_t, GGML_MAX_DIMS>{0, 1, 1, 1} :
+            hft == HANDCRAFTED_TENSORS_ZERO_DIM_AFTER_HUGE ?
+            std::array<int64_t, GGML_MAX_DIMS>{1, INT64_C(1) << 62, 0, 1} :
+            tensor_configs[i].second;
 
         std::string name = "my_tensor";
         if (hft == HANDCRAFTED_TENSORS_NUL_NAME) {
@@ -465,7 +517,10 @@ static FILE * get_handcrafted_file(const unsigned int seed, const enum handcraft
         }
 
         {
-            const int32_t type32 = hft == HANDCRAFTED_TENSORS_BAD_TYPE ? GGML_TYPE_COUNT : int32_t(type);
+            int32_t type32 = hft == HANDCRAFTED_TENSORS_BAD_TYPE ? GGML_TYPE_COUNT : int32_t(type);
+            if (hft == HANDCRAFTED_TENSORS_ROW_META_OVERFLOW || hft == HANDCRAFTED_TENSORS_ROW_META_OVERFLOW_DIM2 || hft == HANDCRAFTED_TENSORS_ROW_META_ZERO_DIM) {
+                type32 = 1051; // F8_E4M3_KS wire type
+            }
             helper_write(file, type32);
         }
 
@@ -484,7 +539,9 @@ static FILE * get_handcrafted_file(const unsigned int seed, const enum handcraft
             ne = 0;
         }
 
-        offset += GGML_PAD(ggml_row_size(type, ne), (uint64_t) alignment);
+        if (hft != HANDCRAFTED_TENSORS_ROW_META_ZERO_DIM) {
+            offset += GGML_PAD(ggml_row_size(type, ne), (uint64_t) alignment);
+        }
     }
 
     while (ftell(file) % alignment != 0) {
@@ -515,7 +572,7 @@ static FILE * get_handcrafted_file(const unsigned int seed, const enum handcraft
     return file;
 }
 
-static bool handcrafted_check_header(const gguf_context * gguf_ctx, const unsigned int seed, const bool has_kv, const bool has_tensors, const bool alignment_defined) {
+static bool handcrafted_check_header(const gguf_context * gguf_ctx, const unsigned int seed, const bool has_kv, const bool has_tensors, const bool alignment_defined, const bool extra_kv) {
     if (!gguf_ctx) {
         return false;
     }
@@ -539,7 +596,7 @@ static bool handcrafted_check_header(const gguf_context * gguf_ctx, const unsign
     if (gguf_get_n_tensors(gguf_ctx) != int(tensor_configs.size())) {
         ok = false;
     }
-    if (gguf_get_n_kv(gguf_ctx) != int(alignment_defined ? kv_types.size() + 1 : kv_types.size())) {
+    if (gguf_get_n_kv(gguf_ctx) != int(kv_types.size() + (alignment_defined ? 1 : 0) + (extra_kv ? 1 : 0))) {
         ok = false;
     }
 
@@ -795,6 +852,9 @@ static std::pair<int, int> test_handcrafted_file(const unsigned int seed) {
         HANDCRAFTED_TENSORS_NE_TOO_BIG,
         HANDCRAFTED_TENSORS_NBYTES_TOO_BIG,
         HANDCRAFTED_TENSORS_NBYTES_PAD_WRAP,
+        HANDCRAFTED_TENSORS_ROW_META_OVERFLOW,
+        HANDCRAFTED_TENSORS_ROW_META_OVERFLOW_DIM2,
+        HANDCRAFTED_TENSORS_ROW_SIZE_OVERFLOW,
         HANDCRAFTED_TENSORS_BAD_TYPE,
         HANDCRAFTED_TENSORS_BAD_OFFSET,
         HANDCRAFTED_TENSORS_DUPLICATE_NAME,
@@ -803,6 +863,8 @@ static std::pair<int, int> test_handcrafted_file(const unsigned int seed) {
         HANDCRAFTED_TENSORS_INCONSISTENT_ALIGN,
         HANDCRAFTED_TENSORS_SUCCESS,
         HANDCRAFTED_TENSORS_CUSTOM_ALIGN,
+        HANDCRAFTED_TENSORS_ROW_META_ZERO_DIM,
+        HANDCRAFTED_TENSORS_ZERO_DIM_AFTER_HUGE,
 
         HANDCRAFTED_DATA_NOT_ENOUGH_DATA,
         HANDCRAFTED_DATA_BAD_ALIGN,
@@ -859,10 +921,11 @@ static std::pair<int, int> test_handcrafted_file(const unsigned int seed) {
         }
 
         const bool alignment_defined = hft == HANDCRAFTED_TENSORS_CUSTOM_ALIGN || hft == HANDCRAFTED_DATA_CUSTOM_ALIGN;
+        const bool extra_kv = hft == HANDCRAFTED_TENSORS_ROW_META_ZERO_DIM;
 
         if (expect_context_not_null(hft)) {
             printf("%s:   - check_header: ", __func__);
-            if (handcrafted_check_header(gguf_ctx, seed, hft >= offset_has_kv, hft >= offset_has_tensors, alignment_defined)) {
+            if (handcrafted_check_header(gguf_ctx, seed, hft >= offset_has_kv, hft >= offset_has_tensors, alignment_defined, extra_kv)) {
                 printf("\033[1;32mOK\033[0m\n");
                 npass++;
             } else {
@@ -884,7 +947,11 @@ static std::pair<int, int> test_handcrafted_file(const unsigned int seed) {
 
         // HANDCRAFTED_TENSORS_ZERO_DIM deliberately mangles the tensor shapes to 0 elements,
         // so only assert that it loads without crashing; skip the exact-geometry comparison.
-        if (expect_context_not_null(hft) && hft >= offset_has_tensors && hft != HANDCRAFTED_TENSORS_ZERO_DIM) {
+        // HANDCRAFTED_TENSORS_ROW_META_ZERO_DIM overrides every tensor to an F8_E4M3_KS
+        // zero-element tensor, so the same skip applies.
+        if (expect_context_not_null(hft) && hft >= offset_has_tensors &&
+            hft != HANDCRAFTED_TENSORS_ZERO_DIM && hft != HANDCRAFTED_TENSORS_ROW_META_ZERO_DIM &&
+            hft != HANDCRAFTED_TENSORS_ZERO_DIM_AFTER_HUGE) {
             printf("%s:   - check_tensors: ", __func__);
             if (handcrafted_check_tensors(gguf_ctx, seed)) {
                 printf("\033[1;32mOK\033[0m\n");
