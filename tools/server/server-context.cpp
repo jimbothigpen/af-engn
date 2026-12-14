@@ -3530,6 +3530,14 @@ private:
                         break;
                     }
 
+                    // has_mtmd is set for every slot when an mmproj is loaded (slot init takes it
+                    // from mctx and clear() does not reset it); get_tokens() asserts on it, so
+                    // reject before touching the KV cache
+                    if (slot->prompt.tokens.has_mtmd) {
+                        send_error(task, "Slot truncation is not supported when a multimodal projector is loaded", ERROR_TYPE_INVALID_REQUEST);
+                        break;
+                    }
+
                     int32_t p0 = task.slot_action.truncate_start_pos;
                     int32_t p1 = task.slot_action.truncate_end_pos;
                     const int32_t n_tokens_before = slot->prompt.tokens.size();
