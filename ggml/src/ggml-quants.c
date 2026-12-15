@@ -6635,6 +6635,49 @@ bool ggml_validate_row_data_ne(enum ggml_type type, const void * data, size_t nb
         }
     }
 
+    if (type == GGML_TYPE_F8_E4M3_KS) {
+        const size_t n_payload = (size_t) n_per_row;
+        const size_t prefix = (size_t) ggml_row_meta_size(type);
+        const uint8_t * r = (const uint8_t *) data;
+        for (size_t i = 0; i < nrows; ++i) {
+            for (size_t j = 4; j < prefix; ++j) {
+                if (r[j] != 0) {
+                    fprintf(stderr, "%s: non-zero reserved byte %zu in row meta at row %zu\n",
+                            __func__, j, i);
+                    return false;
+                }
+            }
+            for (size_t j = 0; j < n_payload; ++j) {
+                const uint8_t b = r[prefix + j];
+                if ((b & 0x7F) == 0x7F) {
+                    fprintf(stderr, "%s: found NaN at row %zu index %zu in F8_E4M3_KS payload\n", __func__, i, j);
+                    return false;
+                }
+            }
+            r += row_size;
+        }
+    }
+
+    if (type == GGML_TYPE_Q8_KV) {
+        const size_t n_payload = (size_t) n_per_row;
+        const size_t prefix = (size_t) ggml_row_meta_size(type);
+        const uint8_t * r = (const uint8_t *) data;
+        for (size_t i = 0; i < nrows; ++i) {
+            int64_t isum = 0;
+            for (size_t j = 0; j < n_payload; ++j) {
+                isum += (int8_t) r[prefix + j];
+            }
+            int32_t expected;
+            memcpy(&expected, r + 4, sizeof(expected));
+            if (isum != (int64_t) expected) {
+                fprintf(stderr, "%s: isum mismatch at row %zu (stored %d, computed %" PRId64 ")\n",
+                        __func__, i, expected, isum);
+                return false;
+            }
+            r += row_size;
+        }
+    }
+
     return true;
 }
 

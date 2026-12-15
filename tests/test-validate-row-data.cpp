@@ -1,6 +1,7 @@
 #include "ggml.h"
 
 #include <cmath>
+#include <climits>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -114,38 +115,67 @@ static void test_type(ggml_type type, int64_t ne0, int64_t nrows) {
         }
     }
 if (type == GGML_TYPE_F8_E4M3_KS) {
-const size_t prefix = (size_t) ggml_row_meta_size(type);
-const uint32_t nan_bits = 0x7fc00000u;
-const uint32_t inf_bits = 0x7f800000u;
-for (int64_t r : {int64_t(0), nrows - 1}) {
-std::vector<uint8_t> bad(dst);
-set_row_scale(bad, r, row_size, prefix, nan_bits);
-CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld: NaN scale accepted", name, (long long) r);
-set_row_scale(bad, r, row_size, prefix, inf_bits);
-CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld: Inf scale accepted", name, (long long) r);
-}
+    const size_t prefix = (size_t) ggml_row_meta_size(type);
+    const uint32_t nan_bits = 0x7fc00000u;
+    const uint32_t inf_bits = 0x7f800000u;
+    for (int64_t r : {int64_t(0), nrows - 1}) {
+        std::vector<uint8_t> bad(dst);
+        set_row_scale(bad, r, row_size, prefix, nan_bits);
+        CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld: NaN scale accepted", name, (long long) r);
+        set_row_scale(bad, r, row_size, prefix, inf_bits);
+        CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld: Inf scale accepted", name, (long long) r);
+    }
+    for (int64_t r : {int64_t(0), nrows - 1}) {
+        for (size_t idx : {(size_t) 0, (size_t) (ne0 - 1)}) {
+            std::vector<uint8_t> bad(dst);
+            bad[r * row_size + prefix + idx] = 0x7F;
+            CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld idx %zu: 0x7F payload accepted", name, (long long) r, idx);
+            bad[r * row_size + prefix + idx] = 0xFF;
+            CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld idx %zu: 0xFF payload accepted", name, (long long) r, idx);
+            bad[r * row_size + prefix + idx] = 0x7E;
+            CHECK(ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld idx %zu: 0x7E payload rejected", name, (long long) r, idx);
+        }
+        for (size_t pos : {(size_t) 4, (size_t) 15}) {
+            std::vector<uint8_t> bad(dst);
+            bad[r * row_size + pos] = 1;
+            CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld: reserved meta byte %zu set accepted", name, (long long) r, pos);
+        }
+    }
 }
 if (type == GGML_TYPE_F8_E4M3_B128) {
-const size_t blk = (size_t) ggml_type_size(type);
-const size_t nblk = row_size / blk;
-for (int64_t r : {int64_t(0), nrows - 1}) {
-for (size_t ib : {(size_t) 0, nblk - 1}) {
-for (uint32_t bits : {0x7fc00000u, 0x7f800000u, 0xff800000u}) {
-std::vector<uint8_t> bad(dst);
-memcpy(bad.data() + r * row_size + ib * blk, &bits, 4);
-CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld block %zu: non-finite scale accepted", name, (long long) r, ib);
-}
-}
-}
+    const size_t blk = (size_t) ggml_type_size(type);
+    const size_t nblk = row_size / blk;
+    for (int64_t r : {int64_t(0), nrows - 1}) {
+        for (size_t ib : {(size_t) 0, nblk - 1}) {
+            for (uint32_t bits : {0x7fc00000u, 0x7f800000u, 0xff800000u}) {
+                std::vector<uint8_t> bad(dst);
+                memcpy(bad.data() + r * row_size + ib * blk, &bits, 4);
+                CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld block %zu: non-finite scale accepted", name, (long long) r, ib);
+            }
+        }
+    }
 }
 if (type == GGML_TYPE_Q8_KV) {
-for (int64_t r : {int64_t(0), nrows - 1}) {
-for (uint32_t bits : {0x7fc00000u, 0x7f800000u, 0xff800000u}) {
-std::vector<uint8_t> bad(dst);
-memcpy(bad.data() + r * row_size, &bits, 4);
-CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld: non-finite scale accepted", name, (long long) r);
-}
-}
+    for (int64_t r : {int64_t(0), nrows - 1}) {
+        for (uint32_t bits : {0x7fc00000u, 0x7f800000u, 0xff800000u}) {
+            std::vector<uint8_t> bad(dst);
+            memcpy(bad.data() + r * row_size, &bits, 4);
+            CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld: non-finite scale accepted", name, (long long) r);
+        }
+        std::vector<uint8_t> bad(dst);
+        int32_t stored;
+        memcpy(&stored, bad.data() + r * row_size + 4, sizeof(stored));
+        stored += 1;
+        memcpy(bad.data() + r * row_size + 4, &stored, sizeof(stored));
+        CHECK(!ggml_validate_row_data_ne(type, bad.data(), written, ne0), "%s row %lld: isum+1 accepted", name, (long long) r);
+        std::vector<uint8_t> bad2(dst);
+        int32_t min = INT32_MIN;
+        memcpy(bad2.data() + r * row_size + 4, &min, sizeof(min));
+        CHECK(!ggml_validate_row_data_ne(type, bad2.data(), written, ne0), "%s row %lld: INT32_MIN isum accepted", name, (long long) r);
+        std::vector<uint8_t> zero(dst);
+        memset(zero.data() + r * row_size, 0, row_size);
+        CHECK(ggml_validate_row_data_ne(type, zero.data(), written, ne0), "%s row %lld: all-zero row rejected", name, (long long) r);
+    }
 }
 }
 
