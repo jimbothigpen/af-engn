@@ -6219,6 +6219,12 @@ void server_routes::init_routes() {
 
         std::string action = req.get_param("action");
 
+        if (!params.slot_control && (action == "pin" || action == "unpin" || action == "truncate")) {
+            auto res = create_response();
+            res->error(format_error_response("This server does not support slots action. Start it with `--slot-control`", ERROR_TYPE_NOT_SUPPORTED));
+            return res;
+        }
+
         if (action == "pin") {
             return handle_slots_pin(req, id_slot);
         }

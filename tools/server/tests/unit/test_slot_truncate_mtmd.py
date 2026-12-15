@@ -18,6 +18,7 @@ def img_data_uri() -> str:
 def create_server():
     global server
     server = ServerPreset.tinygemma3()
+    server.slot_control = True
 
 
 def test_slot_truncate_rejects_multimodal_prompt():
@@ -60,6 +61,7 @@ def test_slot_truncate_rejects_multimodal_prompt():
 def test_slot_truncate_text_prompt_ok():
     global server
     server = ServerPreset.tinyllama2()
+    server.slot_control = True
     server.start()
 
     res = server.make_request("POST", "/completion", data={
