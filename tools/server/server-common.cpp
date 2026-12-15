@@ -320,13 +320,33 @@ bool lora_should_clear_cache(
         !lora_all_alora(next));
 }
 
+static constexpr double LORA_SCALE_MAX = 100.0;
+
+// validate a LoRA "scale" JSON value and narrow it to float only after the checks
+static float lora_scale_from_json(const json & entry, const std::string & key, float default_scale) {
+    if (!entry.contains(key) || entry.at(key).is_null()) {
+        return default_scale;
+    }
+    if (!entry.at(key).is_number()) {
+        throw std::invalid_argument("LoRA 'scale' must be a JSON number within [-100.0, 100.0]");
+    }
+    const double raw_scale = entry.at(key).get<double>();
+    if (!std::isfinite(raw_scale)) {
+        throw std::invalid_argument("LoRA 'scale' must be finite and within [-100.0, 100.0]");
+    }
+    if (std::abs(raw_scale) > LORA_SCALE_MAX) {
+        throw std::invalid_argument("LoRA 'scale' must be within [-100.0, 100.0]");
+    }
+    return (float) raw_scale;
+}
+
 std::map<int, float> parse_lora_request(const json & data) {
     std::map<int, float> lora;
 
     // set value
     for (const auto & entry : data) {
         int id      = json_value(entry, "id", -1);
-        float scale = json_value(entry, "scale", 0.0f);
+        float scale = lora_scale_from_json(entry, "scale", 0.0f);
         lora[id] = scale;
     }
 
@@ -416,17 +436,7 @@ std::map<int, float> resolve_lora_request(
             resolved_id = matches[0];
         }
 
-        float scale = default_scale;
-        if (entry.contains("scale") && !entry.at("scale").is_null()) {
-            if (!entry.at("scale").is_number()) {
-                throw std::invalid_argument("LoRA 'scale' must be a finite number");
-            }
-            const double raw_scale = entry.at("scale").get<double>();
-            if (!std::isfinite(raw_scale)) {
-                throw std::invalid_argument("LoRA 'scale' must be a finite number");
-            }
-            scale = (float) raw_scale;
-        }
+        float scale = lora_scale_from_json(entry, "scale", default_scale);
 
         lora[resolved_id] = scale;
     }

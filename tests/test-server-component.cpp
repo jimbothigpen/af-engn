@@ -436,6 +436,34 @@ static void test_lora_helpers(testing & t) {
 
         auto defaults = parse_lora_request(json::array({json::object()}));
         t.assert_equal("default id/scale", 0.0f, defaults.at(-1));
+
+        // boundary scales are accepted with the exact float value
+        auto bounds = parse_lora_request(json::array({
+            json{{"id", 0}, {"scale", 100.0}},
+            json{{"id", 1}, {"scale", -100.0}},
+            json{{"id", 2}, {"scale", 0.0}},
+            json{{"id", 3}, {"scale", 0.5}},
+            json{{"id", 4}, {"scale", 1.0}},
+        }));
+        t.assert_equal("scale 100.0",  100.0f, bounds.at(0));
+        t.assert_equal("scale -100.0", -100.0f, bounds.at(1));
+        t.assert_equal("scale 0.0",      0.0f, bounds.at(2));
+        t.assert_equal("scale 0.5",      0.5f, bounds.at(3));
+        t.assert_equal("scale 1.0",      1.0f, bounds.at(4));
+
+        // invalid scales must throw: non-finite overflow, out of range, wrong type
+        const std::vector<json> invalid_scales = {
+            json{{"name", "x"}, {"scale", 1e300}},
+            json{{"scale", -1e300}},
+            json{{"scale", 1e39}},
+            json{{"scale", 100.5}},
+            json{{"scale", "1"}},
+        };
+        for (const auto & entry : invalid_scales) {
+            bool threw = false;
+            try { parse_lora_request(json::array({ entry })); } catch (const std::invalid_argument &) { threw = true; }
+            t.assert_true("invalid scale throws", threw);
+        }
     });
 
     t.test("are_lora_equal", [&](testing & t) {
@@ -476,6 +504,27 @@ static void test_lora_helpers(testing & t) {
         bool threw_id = false;
         try { resolve_lora_request(json::array({ json{{"id", 5}, {"scale", 1.0}} }), adapters, 1.0f); } catch (const std::invalid_argument &) { threw_id = true; }
         t.assert_true("out of range id throws", threw_id);
+
+        // boundary scales are accepted with the exact float value
+        const std::vector<float> valid_scales = { 100.0f, -100.0f, 0.0f, 0.5f, 1.0f };
+        for (size_t i = 0; i < valid_scales.size(); ++i) {
+            auto r = resolve_lora_request(json::array({ json{{"id", 0}, {"scale", valid_scales[i]}} }), adapters, 1.0f);
+            t.assert_equal("valid scale", valid_scales[i], r.at(0));
+        }
+
+        // invalid scales must throw: non-finite overflow, out of range, wrong type
+        const std::vector<json> invalid_scales = {
+            json(1e300),
+            json(-1e300),
+            json(1e39),
+            json(100.5),
+            json("1"),
+        };
+        for (const auto & scale : invalid_scales) {
+            bool threw = false;
+            try { resolve_lora_request(json::array({ json{{"id", 0}, {"scale", scale}} }), adapters, 1.0f); } catch (const std::invalid_argument &) { threw = true; }
+            t.assert_true("invalid scale throws", threw);
+        }
 
         // canonical signature ignores zeros and ordering
         auto s1 = lora_signature_key({ make(p0, 1.0f), make(p1, 0.0f) });
