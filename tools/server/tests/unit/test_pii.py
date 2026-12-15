@@ -1,4 +1,7 @@
+import json
 import os
+import struct
+
 import pytest
 from utils import *
 
@@ -8,10 +11,26 @@ PII_TRACER_LOCAL_MODEL = os.environ.get("PII_TRACER_LOCAL_MODEL")
 PII_TRACER_LOCAL_HEADS = os.environ.get("PII_TRACER_LOCAL_HEADS")
 PII_TRACER_LOCAL_CONFIG = os.environ.get("PII_TRACER_LOCAL_CONFIG")
 
-pytestmark = pytest.mark.skipif(
-    not PII_TRACER_LOCAL_MODEL,
-    reason="PII_TRACER_LOCAL_MODEL is not set",
-)
+# a model-free test can exercise the PII endpoint without the tracer model:
+# the heads sidecar and config are written into tmp_path at test time.
+# tinyllama2 (stories260K) has llama.embedding_length = 64, the PII heads read
+# the model's pooled hidden state (n_embd_out), so the sidecar must match it
+_TINYLLAMA2_HIDDEN = 64
+
+# the 37 BIOES labels of perplexity-ai/PII-Tracer, the canonical list the
+# server uses when neither config nor GGUF metadata provides any
+_PII_LABELS = [
+    "O",
+    "B-private_person", "I-private_person", "E-private_person", "S-private_person",
+    "B-private_email",  "I-private_email",  "E-private_email",  "S-private_email",
+    "B-private_phone",  "I-private_phone",  "E-private_phone",  "S-private_phone",
+    "B-private_address","I-private_address","E-private_address","S-private_address",
+    "B-private_url",    "I-private_url",    "E-private_url",    "S-private_url",
+    "B-private_date",   "I-private_date",   "E-private_date",   "S-private_date",
+    "B-account_number", "I-account_number", "E-account_number", "S-account_number",
+    "B-secret",         "I-secret",         "E-secret",         "S-secret",
+    "B-other_pii",      "I-other_pii",      "E-other_pii",      "S-other_pii",
+]
 
 server = ServerPreset.piitracer()
 
@@ -38,16 +57,90 @@ TEST_MULTI_SPANS = [
 ]
 
 
+def _write_heads_safetensors(path, hidden, num_labels):
+    """Write a valid F32 safetensors sidecar with the four PII head tensors.
+
+    All weights are zero; the model-free tests only check the structure of the
+    response, not the labels produced, so zero weights are fine.
+    """
+    tw_s = 0
+    tw_e = num_labels * hidden * 4
+    tb_s = tw_e
+    tb_e = tb_s + num_labels * 4
+    sw_s = tb_e
+    sw_e = sw_s + hidden * 4
+    sb_s = sw_e
+    sb_e = sb_s + 4
+
+    header = json.dumps({
+        "token_cls_head.weight": {
+            "dtype": "F32",
+            "shape": [num_labels, hidden],
+            "data_offsets": [tw_s, tw_e],
+        },
+        "token_cls_head.bias": {
+            "dtype": "F32",
+            "shape": [num_labels],
+            "data_offsets": [tb_s, tb_e],
+        },
+        "sensitivity_head.weight": {
+            "dtype": "F32",
+            "shape": [1, hidden],
+            "data_offsets": [sw_s, sw_e],
+        },
+        "sensitivity_head.bias": {
+            "dtype": "F32",
+            "shape": [1],
+            "data_offsets": [sb_s, sb_e],
+        },
+    }).encode("utf-8")
+
+    with open(path, "wb") as f:
+        f.write(struct.pack("<Q", len(header)))
+        f.write(header)
+        f.write(b"\x00" * sb_e)
+
+
+def _write_pii_config(path, hidden, num_labels):
+    cfg = {
+        "labels": _PII_LABELS,
+        "num_token_labels": num_labels,
+        "hidden_size": hidden,
+    }
+    with open(path, "w") as f:
+        json.dump(cfg, f)
+
+
+@pytest.fixture
+def pii_sidecar(tmp_path):
+    """Yield paths to a synthetic PII heads sidecar and config in tmp_path."""
+    num_labels = len(_PII_LABELS)
+    hidden = _TINYLLAMA2_HIDDEN
+    heads_path = tmp_path / "heads.safetensors"
+    cfg_path   = tmp_path / "config.json"
+    _write_heads_safetensors(str(heads_path), hidden, num_labels)
+    _write_pii_config(str(cfg_path), hidden, num_labels)
+    return {"pii_heads": str(heads_path), "pii_config": str(cfg_path)}
+
+
 @pytest.fixture(autouse=True)
 def create_server():
     global server
     server = ServerPreset.piitracer()
 
 
+# shared marker: skip every test that needs the real tracer model
+tracer_required = pytest.mark.skipif(
+    not PII_TRACER_LOCAL_MODEL,
+    reason="PII_TRACER_LOCAL_MODEL is not set",
+)
+
+
 def spans_of(body: dict) -> list[tuple[str, str]]:
     return [(s["label"], s["text"]) for s in body["spans"]]
 
 
+@tracer_required
 def test_pii_single():
     global server
     server.start()
@@ -62,6 +155,7 @@ def test_pii_single():
     assert res.body["masked_text"] == TEST_MASKED
 
 
+@tracer_required
 def test_pii_alias():
     global server
     server.start()
@@ -75,6 +169,7 @@ def test_pii_alias():
     assert res_trace.body["masked_text"] == res_mask.body["masked_text"]
 
 
+@tracer_required
 def test_pii_multibyte():
     global server
     server.start()
@@ -88,6 +183,7 @@ def test_pii_multibyte():
     assert "[PRIVATE_PERSON]" in res.body["masked_text"]
 
 
+@tracer_required
 def test_pii_return_masked_false():
     global server
     server.start()
@@ -100,6 +196,7 @@ def test_pii_return_masked_false():
     assert "masked_text" not in res.body
 
 
+@tracer_required
 def test_pii_batch():
     global server
     server.start()
@@ -116,6 +213,7 @@ def test_pii_batch():
         server.make_request("POST", "/v1/pii/mask", data={"text": TEST_TEXT}).body["usage"]["prompt_tokens"]
 
 
+@tracer_required
 def test_pii_batch_single_item():
     global server
     server.start()
@@ -130,6 +228,7 @@ def test_pii_batch_single_item():
     assert res.body["results"][0]["masked_text"] == TEST_MASKED
 
 
+@tracer_required
 def test_pii_special_token_literal_and_crlf():
     global server
     server.start()
@@ -148,6 +247,7 @@ def test_pii_special_token_literal_and_crlf():
         assert raw not in masked
 
 
+@tracer_required
 def test_pii_viterbi_bias():
     global server
     server.start()
@@ -181,6 +281,7 @@ def test_pii_viterbi_bias():
     assert res_open.body["masked_text"] != res.body["masked_text"]
 
 
+@tracer_required
 def test_pii_no_spans():
     global server
     server.start()
@@ -203,14 +304,20 @@ def test_pii_no_spans():
     {"text": "hi", "viterbi_b_bias": 1e300},
     {"text": "hi", "viterbi_e_bias": -1e300},
 ])
-def test_pii_invalid_request(data: dict):
+def test_pii_invalid_request(data: dict, pii_sidecar):
+    # body validation runs only once heads are loaded (501 otherwise), so start
+    # tinyllama2 with the synthetic sidecar: no tracer model is needed
     global server
+    server = ServerPreset.tinyllama2()
+    server.pii_heads = pii_sidecar["pii_heads"]
+    server.pii_config = pii_sidecar["pii_config"]
     server.start()
     res = server.make_request("POST", "/v1/pii/mask", data=data)
     assert res.status_code == 400
     assert "error" in res.body
 
 
+@tracer_required
 def test_pii_input_too_long():
     global server
     server.n_ubatch = 64
@@ -232,6 +339,23 @@ def test_pii_disabled():
     assert "error" in res.body
 
 
+def test_pii_mask_happy_path_model_free(pii_sidecar):
+    """Model-free happy-path: POST /v1/pii/mask returns 200 with the expected
+    response structure. Labels are not checked - only the shape of the result.
+    """
+    global server
+    server = ServerPreset.tinyllama2()
+    server.pii_heads = pii_sidecar["pii_heads"]
+    server.pii_config = pii_sidecar["pii_config"]
+    server.start()
+    res = server.make_request("POST", "/v1/pii/mask", data={"text": "hello"})
+    assert res.status_code == 200
+    assert isinstance(res.body["spans"], list)
+    assert res.body["usage"]["prompt_tokens"] > 0
+    assert isinstance(res.body["masked_text"], str)
+
+
+@tracer_required
 def test_pii_models_endpoint():
     global server
     server.start()
@@ -242,6 +366,7 @@ def test_pii_models_endpoint():
     assert res.body["data"][0]["architecture"]["output_modalities"] == ["pii"]
     assert res.body["models"][0]["capabilities"] == ["pii"]
 
+@tracer_required
 def test_pii_router_mode(tmp_path):
     global server
     # in router mode the request is proxied to the child that owns the model,
