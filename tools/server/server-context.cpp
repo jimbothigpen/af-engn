@@ -1893,9 +1893,6 @@ private:
         return nullptr;
     }
 
-    // session_id to slot_id affinity mapping
-    std::unordered_map<std::string, int> session_slot_map;
-
     server_slot * get_slot_by_cmpl_id(const std::string & cmpl_id) {
         if (cmpl_id.empty()) {
             return nullptr;
@@ -5664,13 +5661,10 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
 
         int task_priority = server_request_priority(params.client_priority, data, req.get_header("X-AF-Priority"));
 
-        // Session ID affinity
+        // session id is carried separately; the completion id stays server-generated
         std::string session_id = json_value(data, "session_id", std::string());
         if (session_id.empty()) {
             session_id = req.get_header("X-Session-ID");
-        }
-        if (session_id.empty()) {
-            session_id = completion_id;
         }
 
         for (size_t i = 0; i < inputs.size(); i++) {
@@ -5693,7 +5687,8 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
 
             // OAI-compat
             task.params.res_type          = res_type;
-            task.params.oaicompat_cmpl_id = session_id;
+            task.params.oaicompat_cmpl_id = completion_id;
+            task.params.session_id        = session_id;
             task.params.oaicompat_model   = meta->model_name;
 
             // prepare child tasks
