@@ -5662,17 +5662,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
 
         // tasks.reserve(inputs.size()); // TODO: this is inaccurate due to child tasks
 
-        int task_priority = 5;
-        if (data.contains("priority") && data["priority"].is_number_integer()) {
-            task_priority = std::clamp(data["priority"].get<int>(), 0, 9);
-        } else {
-            std::string prio_hdr = req.get_header("X-AF-Priority");
-            if (!prio_hdr.empty()) {
-                try {
-                    task_priority = std::clamp(std::stoi(prio_hdr), 0, 9);
-                } catch (...) {}
-            }
-        }
+        int task_priority = server_request_priority(params.client_priority, data, req.get_header("X-AF-Priority"));
 
         // Session ID affinity
         std::string session_id = json_value(data, "session_id", std::string());
@@ -6901,17 +6891,7 @@ void server_routes::init_routes() {
         const bool is_packed = decision.is_joint() || set_size > 0;
         auto & rd = res->rd;
 
-        int task_priority = 5;
-        if (body.contains("priority") && body["priority"].is_number_integer()) {
-            task_priority = std::clamp(body["priority"].get<int>(), 0, 9);
-        } else {
-            std::string prio_hdr = req.get_header("X-AF-Priority");
-            if (!prio_hdr.empty()) {
-                try {
-                    task_priority = std::clamp(std::stoi(prio_hdr), 0, 9);
-                } catch (...) {}
-            }
-        }
+        int task_priority = server_request_priority(params.client_priority, body, req.get_header("X-AF-Priority"));
 
         {
             std::vector<server_task> tasks;
@@ -7330,17 +7310,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_embeddings_impl(cons
     json responses = json::array();
     auto & rd = res->rd;
 
-    int task_priority = 5;
-    if (body.contains("priority") && body["priority"].is_number_integer()) {
-        task_priority = std::clamp(body["priority"].get<int>(), 0, 9);
-    } else {
-        std::string prio_hdr = req.get_header("X-AF-Priority");
-        if (!prio_hdr.empty()) {
-            try {
-                task_priority = std::clamp(std::stoi(prio_hdr), 0, 9);
-            } catch (...) {}
-        }
-    }
+    int task_priority = server_request_priority(params.client_priority, body, req.get_header("X-AF-Priority"));
 
     {
         std::vector<server_task> tasks;
@@ -7477,17 +7447,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_pii_impl(const serve
 
     auto & rd = res->rd;
 
-    int task_priority = 5;
-    if (body.contains("priority") && body["priority"].is_number_integer()) {
-        task_priority = std::clamp(body["priority"].get<int>(), 0, 9);
-    } else {
-        std::string prio_hdr = req.get_header("X-AF-Priority");
-        if (!prio_hdr.empty()) {
-            try {
-                task_priority = std::clamp(std::stoi(prio_hdr), 0, 9);
-            } catch (...) {}
-        }
-    }
+    int task_priority = server_request_priority(params.client_priority, body, req.get_header("X-AF-Priority"));
 
     {
         std::vector<server_task> tasks;
@@ -7686,17 +7646,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_rerank_impl(const se
     json responses = json::array();
     auto & rd = res->rd;
 
-    int task_priority = 5;
-    if (body.contains("priority") && body["priority"].is_number_integer()) {
-        task_priority = std::clamp(body["priority"].get<int>(), 0, 9);
-    } else {
-        std::string prio_hdr = req.get_header("X-AF-Priority");
-        if (!prio_hdr.empty()) {
-            try {
-                task_priority = std::clamp(std::stoi(prio_hdr), 0, 9);
-            } catch (...) {}
-        }
-    }
+    int task_priority = server_request_priority(params.client_priority, body, req.get_header("X-AF-Priority"));
 
     {
         std::vector<server_task> tasks;

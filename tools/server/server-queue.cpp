@@ -35,18 +35,7 @@ int server_queue::post(server_task && task, bool front) {
     const int  task_id     = task.id;
     const bool reset_timer = task_resets_idle_timer(task.type);
     QUE_DBG("new task, id = %d, front = %d, priority = %d\n", task_id, front, task.priority);
-    if (front) {
-        queue_tasks.push_front(std::move(task));
-    } else {
-        // Priority queuing: lower number = higher priority (0-9).
-        // Insert before the first task with lower priority (strictly greater priority value).
-        // This ensures stable FIFO ordering within identical priorities.
-        auto it = std::upper_bound(queue_tasks.begin(), queue_tasks.end(), task.priority,
-            [](int p, const server_task & t) {
-                return p < t.priority;
-            });
-        queue_tasks.insert(it, std::move(task));
-    }
+    insert_task(std::move(task), front);
     if (reset_timer) {
         time_last_task = ggml_time_ms();
     }
@@ -67,21 +56,29 @@ int server_queue::post(std::vector<server_task> && tasks, bool front) {
         }
         reset_timer |= task_resets_idle_timer(task.type);
         QUE_DBG("new task, id = %d/%d, front = %d, priority = %d\n", task.id, (int) tasks.size(), front, task.priority);
-        if (front) {
-            queue_tasks.push_front(std::move(task));
-        } else {
-            auto it = std::upper_bound(queue_tasks.begin(), queue_tasks.end(), task.priority,
-                [](int p, const server_task & t) {
-                    return p < t.priority;
-                });
-            queue_tasks.insert(it, std::move(task));
-        }
+        insert_task(std::move(task), front);
     }
     if (reset_timer) {
         time_last_task = ggml_time_ms();
     }
     condition_tasks.notify_one();
     return 0;
+}
+
+// caller must hold mutex_tasks
+void server_queue::insert_task(server_task && task, bool front) {
+    if (front) {
+        // front lane is a LIFO stack, matching the previous push_front semantics
+        queue_tasks_front.push_front(std::move(task));
+    } else {
+        // priority lane stays sorted: lower number = higher priority (0-9),
+        // insert before the first task with a strictly greater priority value to keep FIFO within the same priority
+        auto it = std::upper_bound(queue_tasks.begin(), queue_tasks.end(), task.priority,
+            [](int p, const server_task & t) {
+                return p < t.priority;
+            });
+        queue_tasks.insert(it, std::move(task));
+    }
 }
 
 void server_queue::defer(server_task && task) {
@@ -110,7 +107,7 @@ void server_queue::pop_deferred_task(int id_slot) {
         for (auto it = queue_tasks_deferred.begin(); it != queue_tasks_deferred.end(); ++it) {
             if (it->id_slot == id_slot) {
                 QUE_DBG("pop deferred task (use slot %d), id_task = %d\n", id_slot, it->id);
-                queue_tasks.emplace_front(std::move(*it));
+                queue_tasks_front.emplace_front(std::move(*it));
                 queue_tasks_deferred.erase(it);
                 found = true;
                 break;
@@ -119,12 +116,17 @@ void server_queue::pop_deferred_task(int id_slot) {
         // if not tasks found using the slot, just pop the first deferred task (default behavior)
         if (!found) {
             QUE_DBG("pop deferred task, id_task = %d\n", queue_tasks_deferred.front().id);
-            queue_tasks.emplace_front(std::move(queue_tasks_deferred.front()));
+            queue_tasks_front.emplace_front(std::move(queue_tasks_deferred.front()));
             queue_tasks_deferred.pop_front();
         }
     }
     time_last_task = ggml_time_ms();
     condition_tasks.notify_one();
+}
+
+// caller must hold mutex_tasks
+bool server_queue::has_tasks() const {
+    return !queue_tasks_front.empty() || !queue_tasks.empty();
 }
 
 void server_queue::wait_until_no_sleep() {
@@ -162,11 +164,18 @@ bool server_queue::process_new_tasks(bool is_yielding) {
             QUE_DBG("%s", "terminate\n");
             return true;
         }
-        if (queue_tasks.empty()) {
+        if (!has_tasks()) {
             return false;
         }
-        server_task task = std::move(queue_tasks.front());
-        queue_tasks.pop_front();
+        server_task task;
+        if (!queue_tasks_front.empty()) {
+            // front lane first, LIFO order (matches the previous push_front semantics)
+            task = std::move(queue_tasks_front.front());
+            queue_tasks_front.pop_front();
+        } else {
+            task = std::move(queue_tasks.front());
+            queue_tasks.pop_front();
+        }
         lock.unlock();
 
         QUE_DBG("processing task, id = %d\n", task.id);
@@ -209,11 +218,11 @@ void server_queue::worker_loop() {
             if (terminated || worker.stop || !worker.yielding) {
                 break;
             }
-            if (!queue_tasks.empty()) {
+            if (has_tasks()) {
                 continue; // a new task arrived in the meantime
             }
             condition_tasks.wait(lock, [&]{
-                return worker.stop || !running || !worker.yielding || !queue_tasks.empty();
+                return worker.stop || !running || !worker.yielding || has_tasks();
             });
         }
 
@@ -270,9 +279,10 @@ void server_queue::yield_to_queue(std::function<void()> && work) {
             return !worker.busy;
         });
 
-        // put the declined tasks back, keeping their order
+        // put the declined tasks back at the head of the front lane, keeping their order
+        // note: iterating in reverse so they are pushed back in their original pop order
         while (!queue_tasks_unhandled.empty()) {
-            queue_tasks.push_front(std::move(queue_tasks_unhandled.back()));
+            queue_tasks_front.push_front(std::move(queue_tasks_unhandled.back()));
             queue_tasks_unhandled.pop_back();
         }
 
@@ -339,7 +349,7 @@ void server_queue::start_loop(int64_t idle_sleep_ms) {
         QUE_DBG("%s", "waiting for new tasks\n");
         while (true) {
             std::unique_lock<std::mutex> lock(mutex_tasks);
-            if (!running || !queue_tasks.empty()) {
+            if (!running || has_tasks()) {
                 break; // go back to process new tasks or terminate
             }
 
@@ -372,7 +382,7 @@ void server_queue::start_loop(int64_t idle_sleep_ms) {
             } else {
                 // wait for new tasks or timeout for checking sleeping condition
                 bool res = condition_tasks.wait_for(lock, max_wait_time, [&]{
-                    return (!queue_tasks.empty() || !running);
+                    return (has_tasks() || !running);
                 });
                 if (res) {
                     break; // new task arrived or terminate
@@ -390,6 +400,9 @@ void server_queue::cleanup_pending_task(int id_target) {
     auto rm_func = [id_target](const server_task & task) {
         return task.id == id_target;
     };
+    queue_tasks_front.erase(
+        std::remove_if(queue_tasks_front.begin(),       queue_tasks_front.end(),       rm_func),
+        queue_tasks_front.end());
     queue_tasks.erase(
         std::remove_if(queue_tasks.begin(),           queue_tasks.end(),           rm_func),
         queue_tasks.end());

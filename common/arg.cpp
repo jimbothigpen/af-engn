@@ -3735,6 +3735,13 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SLOT_CONTROL"));
     add_opt(common_arg(
+        {"--client-priority"},
+        "honour per-request priority from the request body or X-AF-Priority header (default: disabled; any client can then jump the queue)",
+        [](common_params & params) {
+            params.client_priority = true;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_CLIENT_PRIORITY"));
+    add_opt(common_arg(
         {"--media-path"}, "PATH",
         "directory for loading local media files; files can be accessed via file:// URLs using relative paths (default: disabled)",
         [](common_params & params, const std::string & value) {

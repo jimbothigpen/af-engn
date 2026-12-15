@@ -8,12 +8,16 @@
 #include "../tools/server/server-slot-sched.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <regex>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -604,6 +608,240 @@ static void test_server_response_terminate(testing & t) {
 }
 
 //
+// server_queue (no model required)
+//
+
+static server_task make_queue_task(int id, int priority) {
+    server_task task(SERVER_TASK_TYPE_COMPLETION);
+    task.id       = id;
+    task.priority = priority;
+    return task;
+}
+
+// format a vector for diagnostics (assert_equal streams its values)
+static std::string vec_str(const std::vector<int> & v) {
+    std::string out = "[";
+    for (size_t i = 0; i < v.size(); i++) {
+        if (i > 0) {
+            out += ",";
+        }
+        out += std::to_string(v[i]);
+    }
+    return out + "]";
+}
+
+// run the queue loop in a thread, post the given tasks first, then drain and return the pop order
+static std::vector<int> drain_queue(const std::vector<std::tuple<int, int, bool>> & posts) {
+    server_queue queue;
+
+    std::mutex              mutex;
+    std::condition_variable cv;
+    std::vector<int>        popped;
+
+    queue.on_new_task([&](server_task && task, bool) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            popped.push_back(task.id);
+        }
+        cv.notify_all();
+        return true;
+    });
+    queue.on_update_slots([]() {});
+
+    for (const auto & [id, priority, front] : posts) {
+        queue.post(make_queue_task(id, priority), front);
+    }
+
+    std::thread loop([&queue]() { queue.start_loop(-1); });
+
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        cv.wait(lock, [&] { return popped.size() >= posts.size(); });
+    }
+
+    queue.terminate();
+    loop.join();
+    return popped;
+}
+
+static void test_server_queue_priority_order(testing & t) {
+    // front tasks are posted interleaved with priority tasks;
+    // all front tasks must come out first (LIFO), then priority ascending (FIFO within equal priority)
+    std::vector<int> got = drain_queue({
+        {10, 0, true},
+        {50, 5, false},
+        {20, 9, true},
+        {70, 3, false},
+        {60, 9, false},
+        {30, 5, true},
+        {80, 5, false},
+        {40, 0, true},
+        {90, 0, false},
+    });
+
+    // front lane [40,30,20,10] (LIFO), then priority lane [90(0),70(3),50(5),80(5),60(9)]
+    std::vector<int> expected = {40, 30, 20, 10, 90, 70, 50, 80, 60};
+    t.assert_equal("front lane first, then priority ascending, FIFO within equal priority", vec_str(expected), vec_str(got));
+}
+
+static void test_server_queue_cancel(testing & t) {
+    server_queue queue;
+
+    std::mutex              mutex;
+    std::condition_variable cv;
+    std::vector<int>        popped;
+
+    queue.on_new_task([&](server_task && task, bool) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            popped.push_back(task.id);
+        }
+        cv.notify_all();
+        return true;
+    });
+    queue.on_update_slots([]() {});
+
+    // A in the priority lane, B in the front lane
+    queue.post(make_queue_task(100, 5), false);
+    queue.post(make_queue_task(101, 5), true);
+    // a control task that must survive
+    queue.post(make_queue_task(102, 5), false);
+
+    // cancel A (priority lane) then B (front lane); each cancel is itself posted to the front lane
+    server_task cancel_a(SERVER_TASK_TYPE_CANCEL);
+    cancel_a.id        = 200;
+    cancel_a.id_target = 100;
+    queue.post(std::move(cancel_a), true);
+
+    server_task cancel_b(SERVER_TASK_TYPE_CANCEL);
+    cancel_b.id        = 201;
+    cancel_b.id_target = 101;
+    queue.post(std::move(cancel_b), true);
+
+    std::thread loop([&queue]() { queue.start_loop(-1); });
+
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        cv.wait(lock, [&] { return popped.size() >= 3; });
+    }
+
+    queue.terminate();
+    loop.join();
+
+    // A and B removed from their lanes; remaining: cancel tasks (front lane, LIFO) then the control task
+    std::vector<int> expected = {201, 200, 102};
+    t.assert_equal("cancels remove tasks from either lane", vec_str(expected), vec_str(popped));
+    t.assert_true("cancelled priority task gone", std::find(popped.begin(), popped.end(), 100) == popped.end());
+    t.assert_true("cancelled front task gone",    std::find(popped.begin(), popped.end(), 101) == popped.end());
+}
+
+// run a queue whose first update_slots() yields and, while yielding, the worker declines
+// every task it is offered. posts_during_yield and posts_after_yield use {id, priority, front}.
+static std::vector<int> drain_queue_with_yield(
+        const std::vector<std::tuple<int, int, bool>> & posts_during_yield,
+        const std::vector<std::tuple<int, int, bool>> & posts_after_yield) {
+    server_queue queue;
+
+    std::mutex              mutex;
+    std::condition_variable cv;
+    std::vector<int>        accepted;
+    bool do_yield = true;
+
+    queue.on_new_task([&](server_task && task, bool is_yielding) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (is_yielding) {
+            return false; // declined, mirrors process_single_task() for non-metrics tasks
+        }
+        accepted.push_back(task.id);
+        cv.notify_all();
+        return true;
+    });
+    queue.on_update_slots([&]() {
+        if (!do_yield) {
+            return;
+        }
+        do_yield = false;
+        queue.yield_to_queue([&]() {
+            for (const auto & [id, priority, front] : posts_during_yield) {
+                queue.post(make_queue_task(id, priority), front);
+            }
+        });
+        for (const auto & [id, priority, front] : posts_after_yield) {
+            queue.post(make_queue_task(id, priority), front);
+        }
+    });
+
+    std::thread loop([&queue]() { queue.start_loop(-1); });
+
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        cv.wait_for(lock, std::chrono::seconds(10), [&] {
+            return accepted.size() >= posts_during_yield.size() + posts_after_yield.size();
+        });
+    }
+
+    queue.terminate();
+    loop.join();
+    return accepted;
+}
+
+static void test_server_queue_yield_decline(testing & t) {
+    // two equal-priority tasks declined during the yield come back in their original order
+    t.assert_equal("equal-priority declined keep FIFO",
+        vec_str({1, 2}),
+        vec_str(drain_queue_with_yield({{1, 5, false}, {2, 5, false}}, {})));
+
+    // a declined task is re-queued ahead of a better-priority task that arrives later
+    t.assert_equal("declined task beats later better priority",
+        vec_str({1, 9}),
+        vec_str(drain_queue_with_yield({{1, 5, false}}, {{9, 3, false}})));
+
+    // a declined front-lane task stays ahead of a declined priority-lane task
+    t.assert_equal("front and priority declined keep order",
+        vec_str({1, 2}),
+        vec_str(drain_queue_with_yield({{1, 5, true}, {2, 5, false}}, {})));
+}
+
+//
+// server_request_priority
+//
+
+static void test_server_request_priority(testing & t) {
+    const json body0        = json::parse(R"({"priority":0})");
+    const json body15       = json::parse(R"({"priority":15})");
+    const json bodystr      = json::parse(R"({"priority":"fast"})");
+    const json body_uint32  = json::parse(R"({"priority":4294967296})");          // 2^32, wraps via get<int>()
+    const json body_umax    = json::parse(R"({"priority":18446744073709551615})"); // UINT64_MAX, wraps to -1 via get<int>()
+    const json body_neg_min = json::parse(R"({"priority":-9223372036854775808})"); // INT64_MIN
+    const json body_float   = json::parse(R"({"priority":1.5})");
+    const json empty        = json::object();
+
+    // flag off: default priority regardless of body or header
+    t.assert_equal("off ignores body", 5, server_request_priority(false, body0, "0"));
+    t.assert_equal("off ignores header", 5, server_request_priority(false, empty, "0"));
+
+    // flag on: body first, clamped in 64-bit before narrowing
+    t.assert_equal("on body", 0, server_request_priority(true, body0, "7"));
+    t.assert_equal("on body clamps high", 9, server_request_priority(true, body15, ""));
+    t.assert_equal("on 2^32 body clamps to 9", 9, server_request_priority(true, body_uint32, ""));
+    t.assert_equal("on UINT64_MAX body clamps to 9", 9, server_request_priority(true, body_umax, ""));
+    t.assert_equal("on INT64_MIN body clamps to 0", 0, server_request_priority(true, body_neg_min, ""));
+
+    // body present but not an integer -> fall back to the header
+    t.assert_equal("on non-int body uses header", 3, server_request_priority(true, bodystr, "3"));
+    t.assert_equal("on float body ignored", 5, server_request_priority(true, body_float, ""));
+
+    // header only, clamped; garbage falls back to the default
+    t.assert_equal("on header", 7, server_request_priority(true, empty, "7"));
+    t.assert_equal("on header clamps high", 9, server_request_priority(true, empty, "99999999999"));
+    t.assert_equal("on header clamps negative to 0", 0, server_request_priority(true, empty, "-999999"));
+    t.assert_equal("on header garbage ignored", 5, server_request_priority(true, empty, "7abc"));
+
+    // nothing given -> default
+    t.assert_equal("on nothing", 5, server_request_priority(true, empty, ""));
+}
+
+//
 // server_decision_escape_special_tokens
 //
 
@@ -1138,6 +1376,10 @@ int main(int argc, char ** argv) {
     t.test("server_prompt_reuse", test_server_prompt_reuse);
     t.test("server_pipe",   test_server_pipe);
     t.test("server_response_terminate", test_server_response_terminate);
+t.test("server_queue_priority_order", test_server_queue_priority_order);
+t.test("server_queue_cancel", test_server_queue_cancel);
+t.test("server_queue_yield_decline", test_server_queue_yield_decline);
+t.test("server_request_priority", test_server_request_priority);
     t.test("decision_escape", test_decision_escape);
     t.test("rerank_template", test_rerank_template);
     t.test("decision_class_scores", test_decision_class_scores);

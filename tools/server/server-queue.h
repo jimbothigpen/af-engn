@@ -2,13 +2,81 @@
 
 #include "server-task.h"
 
+#include <algorithm>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <exception>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 #include <unordered_set>
+
+// strict header parse: optional sign followed by digits, whole string consumed
+// returns the clamped priority in [0, 9], or -1 for empty/garbage input
+inline int parse_priority_header(const std::string & hdr) {
+    if (hdr.empty()) {
+        return -1;
+    }
+    size_t pos = 0;
+    bool negative = false;
+    if (hdr[pos] == '+' || hdr[pos] == '-') {
+        negative = hdr[pos] == '-';
+        pos++;
+    }
+    if (pos == hdr.size()) {
+        return -1; // sign only
+    }
+    for (size_t i = pos; i < hdr.size(); i++) {
+        if (hdr[i] < '0' || hdr[i] > '9') {
+            return -1; // non-digit garbage
+        }
+    }
+    if (negative) {
+        return 0; // any negative value clamps to 0
+    }
+    uint64_t value = 0;
+    for (size_t i = pos; i < hdr.size(); i++) {
+        if (value > 9) {
+            continue; // already saturated, still consuming to stay bounded
+        }
+        value = value * 10 + (uint64_t) (hdr[i] - '0');
+        if (value > 9) {
+            value = 10;
+        }
+    }
+    return value > 9 ? 9 : (int) value;
+}
+
+// priority of a task created from an HTTP request
+// the client's priority is ignored unless the operator enabled --client-priority
+inline int server_request_priority(bool client_priority, const json & body, const std::string & prio_hdr) {
+    // same default as server_task::priority (used by internal tasks)
+    constexpr int default_priority = 5;
+    if (!client_priority) {
+        return default_priority;
+    }
+    if (body.contains("priority") && body["priority"].is_number_integer()) {
+        const json & p = body["priority"];
+        // common_json does not expose is_number_unsigned(); read the value sign-preserving
+        // as double so unsigned values >= 2^63 clamp high instead of wrapping negative, then
+        // clamp in the 64-bit domain before narrowing to the small priority range
+        const double magnitude = p.get<double>();
+        if (magnitude <= 0.0) {
+            return 0;
+        }
+        if (magnitude >= 9.0) {
+            return 9;
+        }
+        return (int) p.get<int64_t>();
+    }
+    const int header_priority = parse_priority_header(prio_hdr);
+    if (header_priority >= 0) {
+        return header_priority;
+    }
+    return default_priority;
+}
 
 // struct for managing server tasks
 // in most cases, use server_response_reader to post new tasks and retrieve results
@@ -22,6 +90,9 @@ private:
     int n_inflight = 0; // requests that keep the server awake, see wait_until_no_sleep()
 
     // queues
+    // tasks posted with front = true live in their own lane, popped first in LIFO order
+    std::deque<server_task> queue_tasks_front;
+    // priority lane, always sorted by priority (ascending) with FIFO order within the same priority
     std::deque<server_task> queue_tasks;
     std::deque<server_task> queue_tasks_deferred;
     // tasks declined while yielding, put back in queue_tasks once the yield is done
@@ -142,6 +213,10 @@ public:
     }
 
 private:
+    // both helpers require mutex_tasks to be held by the caller
+    bool has_tasks() const;
+    void insert_task(server_task && task, bool front);
+
     void cleanup_pending_task(int id_target);
 
     // process all pending tasks in the queue
