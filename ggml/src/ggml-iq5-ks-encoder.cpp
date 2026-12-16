@@ -15,9 +15,8 @@
 namespace {
 struct quantize_user_data {};
 #define GGML_ASSERT(x) assert(x)
-static constexpr int GGML_TYPE_IQ5_KS = 53;
-static float ggml_get_quantize_fudge_factor(int) { return 1.0f; }
-static size_t ggml_row_size(int, int64_t n) { return n / QK_K * sizeof(block_iq5_ks) + sizeof(float); }
+static float ggml_get_quantize_fudge_factor() { return 1.0f; }
+static size_t row_size_bytes(int64_t n) { return n / QK_K * sizeof(block_iq5_ks) + sizeof(float); }
 static const int8_t iq5nl_values[64] = {
 -126, -114, -103, -92, -83, -74, -65, -57, -50, -43, -36, -30, -24, -18, -12, -6, -1, 5, 11, 17, 23, 29, 36, 43, 51, 59, 68, 77, 87, 97, 109, 121,
 -124, -112, -101, -90, -81, -72, -63, -55, -48, -41, -34, -28, -22, -16, -10, -4,  1, 7, 13, 19, 25, 31, 38, 45, 53, 61, 70, 79, 89, 99, 111, 123,
@@ -114,7 +113,7 @@ static void quantize_row_iq5_ks_impl(int n_per_row, const float * x, char * cy,
 
     float amax_scale = 0;
 
-    const float fudge = ggml_get_quantize_fudge_factor(GGML_TYPE_IQ5_KS);
+    const float fudge = ggml_get_quantize_fudge_factor();
 
     for (int ibl = 0; ibl < n_per_row/super_block_size; ++ibl) {
         memset(&y[ibl], 0, sizeof(block_iq5_ks));
@@ -261,7 +260,7 @@ constexpr int kBlockSize = 32;
 GGML_ASSERT(n_per_row%QK_K == 0);
 float weight[kBlockSize];
 std::vector<float> all_scales(n_per_row/kBlockSize);
-auto row_size = ggml_row_size(GGML_TYPE_IQ5_KS, n_per_row);
+auto row_size = row_size_bytes(n_per_row);
 QHelper helper(imatrix, user_data, n_per_row, kBlockSize);
 auto q_func = [&all_scales, &weight] (const float * x, void * vy, int n_per_row, const float * imatrix,
 [[maybe_unused]] const quantize_user_data * user_data) {

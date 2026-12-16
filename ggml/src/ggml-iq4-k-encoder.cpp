@@ -14,9 +14,8 @@ struct quantize_user_data {};
 #define MAX(a,b) std::max((a),(b))
 #define MIN(a,b) std::min((a),(b))
 #define GGML_FP32_TO_FP16(x) ggml_compute_fp32_to_fp16(x)
-static constexpr int GGML_TYPE_IQ4_K = 44;
-static float ggml_get_quantize_fudge_factor(int) { return 1.0f; }
-static size_t ggml_row_size(int, int64_t n) { return n / 256 * 144; }
+static float ggml_get_quantize_fudge_factor() { return 1.0f; }
+static size_t row_size_bytes(int64_t n) { return n / 256 * 144; }
 static const int8_t iq4k_values[32] = {
     -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113,
     -123, -100, -79, -61, -45, -31, -18,  -6, 5, 17, 29, 42, 57, 73, 93, 117
@@ -158,7 +157,7 @@ static void quantize_row_iq4_k_impl_bs16(const float * x,
 
     const int8_t * shifted_values = values + 16;
 
-    const float fudge = ggml_get_quantize_fudge_factor(GGML_TYPE_IQ4_K);
+    const float fudge = ggml_get_quantize_fudge_factor();
 
 #if 0
     float f_values[32];
@@ -339,7 +338,7 @@ size_t quantize_iq4_k(const float * src, void * dst, int64_t nrows, int64_t n_pe
                     scales, weight, L, iq4k_values, qw, 7);
         }
     };
-    auto row_size = ggml_row_size(GGML_TYPE_IQ4_K, n_per_row);
+    auto row_size = row_size_bytes(n_per_row);
     QHelper helper(imatrix, user_data, n_per_row, 16);
     helper.quantize(nrows, src, dst, row_size, q_func);
     return nrows * row_size;

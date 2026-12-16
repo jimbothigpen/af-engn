@@ -20,9 +20,8 @@ namespace {
 using ggml_fp16_t = uint16_t;
 struct quantize_user_data {};
 #define GGML_ASSERT(x) assert(x)
-static constexpr int GGML_TYPE_IQ2_KS = 49;
-static float ggml_get_quantize_fudge_factor(int) { return 1.0f; }
-static size_t ggml_row_size(int, int64_t n) { return n / QK_K * sizeof(block_iq2_ks) + sizeof(ggml_fp16_t); }
+static float ggml_get_quantize_fudge_factor() { return 1.0f; }
+static size_t row_size_bytes(int64_t n) { return n / QK_K * sizeof(block_iq2_ks) + sizeof(ggml_fp16_t); }
 static const int8_t iq2nl_values[8] = { -31, -13, 1, 17, -26, -8, 6, 22 };
 static inline float fp32_from_bits(uint32_t w) {
     union { uint32_t as_bits; float as_value; } fp32;
@@ -328,7 +327,7 @@ size_t quantize_iq2_ks(const float * src, void * dst, int64_t nrows, int64_t n_p
         const quantize_user_data * user_data) {
     constexpr int kBlockSize = 32;
     GGML_ASSERT(n_per_row%QK_K == 0);
-    auto row_size = ggml_row_size(GGML_TYPE_IQ2_KS, n_per_row);
+    auto row_size = row_size_bytes(n_per_row);
     int nblock = n_per_row/QK_K;
     std::vector<float> all_scales(nblock*(QK_K/kBlockSize)), all_sw(nblock*(QK_K/kBlockSize));
     std::vector<int8_t> all_Ls(nblock*(QK_K/kBlockSize));

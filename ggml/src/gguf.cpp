@@ -802,7 +802,7 @@ info.t.type = GGML_TYPE_TQP6;
             info.t.type = GGML_TYPE_TQK7;
         } else if (wire_type == 1033) {
                 info.t.type = GGML_TYPE_IQ5_KS;
-            } else if (wire_type < 44 && wire_type != 4 && wire_type != 5 &&
+            } else if (wire_type < GGML_TYPE_UPSTREAM_COUNT && wire_type != 4 && wire_type != 5 &&
                        !(wire_type >= 31 && wire_type <= 33) &&
                        !(wire_type >= 36 && wire_type <= 38)) {
                 info.t.type = static_cast<ggml_type>(wire_type);

@@ -23,9 +23,8 @@ struct quantize_user_data {};
 #define GGML_ASSERT(x) assert(x)
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
-static constexpr int GGML_TYPE_IQ5_K = 47;
-static float ggml_get_quantize_fudge_factor(int) { return 1.0f; }
-static size_t ggml_row_size(int, int64_t n) { return n / QK_K * sizeof(block_iq5_k); }
+static float ggml_get_quantize_fudge_factor() { return 1.0f; }
+static size_t row_size_bytes(int64_t n) { return n / QK_K * sizeof(block_iq5_k); }
 static const int8_t iq5nl_values[64] = {
     -126, -114, -103, -92, -83, -74, -65, -57, -50, -43, -36, -30, -24, -18, -12, -6, -1, 5, 11, 17, 23, 29, 36, 43, 51, 59, 68, 77, 87, 97, 109, 121,
     -124, -112, -101, -90, -81, -72, -63, -55, -48, -41, -34, -28, -22, -16, -10, -4,  1, 7, 13, 19, 25, 31, 38, 45, 53, 61, 70, 79, 89, 99, 111, 123,
@@ -205,7 +204,7 @@ void quantize_row_iq5_k_impl(const float * x, void * vy, int n_per_row, const fl
 
     const int8_t * shifted_values = iq5nl_values + 32;
 
-    const float fudge = ggml_get_quantize_fudge_factor(GGML_TYPE_IQ5_K);
+    const float fudge = ggml_get_quantize_fudge_factor();
 
     for (int ibl = 0; ibl < n_per_row/QK_K; ++ibl) {
 
@@ -411,7 +410,7 @@ size_t quantize_iq5_k(const float * src, void * dst, int64_t nrows, int64_t n_pe
         const quantize_user_data * user_data) {
     GGML_ASSERT(n_per_row%QK_K == 0);
     QHelper helper(imatrix, user_data, n_per_row, 16);
-    auto row_size = ggml_row_size(GGML_TYPE_IQ5_K, n_per_row);
+    auto row_size = row_size_bytes(n_per_row);
     helper.quantize(nrows, src, dst, row_size, quantize_row_iq5_k_impl);
     return nrows * row_size;
 }

@@ -14,9 +14,8 @@
 namespace {
 struct quantize_user_data {};
 #define GGML_ASSERT(x) assert(x)
-static constexpr int GGML_TYPE_IQ4_KSS = 52;
-static float ggml_get_quantize_fudge_factor(int) { return 1.01f; }
-static size_t ggml_row_size(int, int64_t n) { return n / QK_K * sizeof(block_iq4_kss) + sizeof(float); }
+static float ggml_get_quantize_fudge_factor() { return 1.01f; }
+static size_t row_size_bytes(int64_t n) { return n / QK_K * sizeof(block_iq4_kss) + sizeof(float); }
 static const int8_t iq4k_values[32] = {
     -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113,
     -123, -100, -79, -61, -45, -31, -18,  -6, 5, 17, 29, 42, 57, 73, 93, 117
@@ -171,7 +170,7 @@ static void quantize_row_iq4_kss_impl(int n_per_row, const float * x, char * cy,
 
     float amax_scale = 0;
 
-    const float fudge = ggml_get_quantize_fudge_factor(GGML_TYPE_IQ4_KSS);
+    const float fudge = ggml_get_quantize_fudge_factor();
 
     for (int ibl = 0; ibl < n_per_row/super_block_size; ++ibl) {
         memset(&y[ibl], 0, sizeof(block_iq4_kss));
@@ -377,7 +376,7 @@ extern "C" size_t ggml_quantize_iq4_kss_scalar(const float * src, void * dst, in
     float weight[kBlockSize];
     const uint16_t * table = scramble_table();
     QHelper helper(imatrix, nullptr, (int) n_per_row, kBlockSize);
-    const size_t row_size = ggml_row_size(GGML_TYPE_IQ4_KSS, n_per_row);
+    const size_t row_size = row_size_bytes(n_per_row);
     auto q_func = [&all_scales, &weight, table] (const float * x, void * vy, int n, const float * weights, const quantize_user_data *) {
         quantize_row_iq4_kss_impl(n, x, (char *) vy, all_scales.data(), weight, iq4k_values, weights, table, 7);
     };

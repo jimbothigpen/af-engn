@@ -20,9 +20,8 @@ namespace {
 using ggml_fp16_t = uint16_t;
 struct quantize_user_data {};
 #define GGML_ASSERT(x) assert(x)
-static constexpr int GGML_TYPE_IQ3_K = 46;
-static float ggml_get_quantize_fudge_factor(int) { return 1.0f; }
-static size_t ggml_row_size(int, int64_t n) { return n / QK_K * sizeof(block_iq3_k); }
+static float ggml_get_quantize_fudge_factor() { return 1.0f; }
+static size_t row_size_bytes(int64_t n) { return n / QK_K * sizeof(block_iq3_k); }
 static const int8_t iq3nl_values[16] = { -63, -40, -23, -10, 1, 13, 28, 47, -59, -36, -19, -6, 5, 17, 32, 51 };
 static inline float fp32_from_bits(uint32_t w) {
     union { uint32_t as_bits; float as_value; } fp32;
@@ -180,7 +179,7 @@ void quantize_row_iq3_k_impl(const float * x, void * vy, int n_per_row, const fl
 
     const int8_t * shifted_values = iq3nl_values + 8;
 
-    const float fudge = ggml_get_quantize_fudge_factor(GGML_TYPE_IQ3_K);
+    const float fudge = ggml_get_quantize_fudge_factor();
 
     for (int ibl = 0; ibl < n_per_row/QK_K; ++ibl) {
 
@@ -359,7 +358,7 @@ size_t quantize_iq3_k(const float * src, void * dst, int64_t nrows, int64_t n_pe
         const quantize_user_data * user_data) {
     GGML_ASSERT(n_per_row%QK_K == 0);
     QHelper helper(imatrix, user_data, n_per_row, 16);
-    auto row_size = ggml_row_size(GGML_TYPE_IQ3_K, n_per_row);
+    auto row_size = row_size_bytes(n_per_row);
     helper.quantize(nrows, src, dst, row_size, quantize_row_iq3_k_impl);
     return nrows * row_size;
 }
