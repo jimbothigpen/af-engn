@@ -4,31 +4,58 @@ af-engn rebase onto upstream/master.
 
 Upstream restructured the Vulkan matmul code (mmp_type_a/mmp_type_b locals,
 ggml_vk_mul_mat_vec_max_cols(ctx->device)); the af-engn commits only add
-GGML_TYPE_IQ*_K entries to two type lists.  Resolution = keep the upstream
+GGML_TYPE entries to two type lists.  Resolution = keep the upstream
 structure and union the type lists from both sides.
+
+Every GGML_TYPE_<NAME> token in either side is collected, so the resolver does
+not depend on a hardcoded family of quantization types.
+
+The file is written only after every conflict has been resolved in memory and
+checked to mention every type that appears on either side of the conflict.
+A malformed or unrecognized conflict exits non-zero and leaves the file
+untouched.
 """
 
 import re
 import sys
 
-MARK_PREFIX = ">>>>>>>"
-IQ = re.compile(r"GGML_TYPE_IQ[0-9]+_[A-Z]+")
+TYPE = re.compile(r"GGML_TYPE_[A-Z0-9_]+")
 
 
 def union_types(a, b):
-    ta = IQ.findall(a)
-    tb = IQ.findall(b)
     seen = []
-    for t in ta + tb:
+    for t in TYPE.findall(a) + TYPE.findall(b):
         if t not in seen:
             seen.append(t)
     return seen
 
 
-def resolve(path, marker):
-    with open(path, encoding="utf-8") as stream:
-        src = stream.read()
+def build_body(head, theirs, types):
+    # the type lists are identical sets; preserve the order of first appearance
+    if "mmp_type_a = f16_type;" in head:
+        # pipeline-map conflict: keep upstream structure, union the prec guard types
+        return (
+            "        mmp_type_a = f16_type;\n"
+            "        mmp_map = ggml_vk_get_mul_mat_mat_pipeline_map(ctx, mmp_type_a, mmp_type_b,\n"
+            "            (" + " || ".join("src0->type == " + t for t in types) + ") && ggml_prec_get_acc(dst) == GGML_PREC_UNDEFINED ?\n"
+            "                GGML_PREC_F32 : ggml_prec_get_acc(dst));\n"
+        )
+    if "dst->ne[1] > 1" in head:
+        # mul_mat_vec routing conflict
+        conds = []
+        for t in types:
+            conds.append("src0->type == " + t)
+            conds.append("src1->type == " + t)
+        return (
+            "               !((" + " || ".join(conds) + ") && dst->ne[1] > 1)) {\n"
+        )
+    raise SystemExit("unrecognized conflict shape:\n" + head + "\n---\n" + theirs)
+
+
+def resolve_in_memory(src, marker):
+    """Return the resolved text, or raise SystemExit without touching the disk."""
     out = []
+    required = []
     pos = 0
     count = 0
     while True:
@@ -45,37 +72,30 @@ def resolve(path, marker):
         theirs = src[j + len("======="):k]
         out.append(src[pos:i])
 
-        th = union_types(head, theirs)
-        tt = union_types(theirs, head)
-        # the type lists are identical sets; preserve the order of first appearance
-        types = th if th else tt
-
-        # detect which shape the conflict is
-        if "mmp_type_a = f16_type;" in head:
-            # pipeline-map conflict: keep upstream structure, union the prec guard types
-            body = (
-                "        mmp_type_a = f16_type;\n"
-                "        mmp_map = ggml_vk_get_mul_mat_mat_pipeline_map(ctx, mmp_type_a, mmp_type_b,\n"
-                "            (" + " || ".join("src0->type == " + t for t in types) + ") && ggml_prec_get_acc(dst) == GGML_PREC_UNDEFINED ?\n"
-                "                GGML_PREC_F32 : ggml_prec_get_acc(dst));\n"
-            )
-        elif "dst->ne[1] > 1" in head:
-            # mul_mat_vec routing conflict
-            conds = []
-            for t in types:
-                conds.append("src0->type == " + t)
-                conds.append("src1->type == " + t)
-            body = (
-                "               !((" + " || ".join(conds) + ") && dst->ne[1] > 1)) {\n"
-            )
-        else:
-            raise SystemExit("unrecognized conflict shape:\n" + head + "\n---\n" + theirs)
+        types = union_types(head, theirs)
+        body = build_body(head, theirs, types)
+        # re-scan the raw sides so the coverage check does not trust the union step
+        required.extend(TYPE.findall(head) + TYPE.findall(theirs))
 
         out.append(body)
         pos = end
         count += 1
 
-    open(path, "w").write("".join(out))
+    data = "".join(out)
+    # validate before writing: every type token present in either side of every
+    # conflict must survive in the generated output
+    missing = [t for t in required if t not in data]
+    if missing:
+        raise SystemExit("missing type(s) in resolved output: %s" % ", ".join(missing))
+    return data, count
+
+
+def resolve(path, marker):
+    with open(path, encoding="utf-8") as stream:
+        src = stream.read()
+    data, count = resolve_in_memory(src, marker)
+    with open(path, "w", encoding="utf-8") as stream:
+        stream.write(data)
     print("resolved %d conflict(s) in %s" % (count, path))
 
 
