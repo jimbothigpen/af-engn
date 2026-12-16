@@ -1,5 +1,10 @@
 # Security Policy
 
+> **af-engn note** - This repository is the `af-engn` fork of llama.cpp. The
+> upstream policy in the rest of this document is unchanged; fork-specific
+> guidance is in [af-engn security scope](#af-engn-security-scope) at the end
+> of this file.
+
  - [**Reporting a vulnerability**](#reporting-a-vulnerability)
  - [**Requirements**](#requirements)
  - [**Covered Topics**](#covered-topics)
@@ -104,3 +109,22 @@ If you intend to run multiple models in parallel with shared memory, it is your 
 3. Model Sharing: In a multitenant model sharing design, tenants and users must understand the security risks of running code provided by others. Since there are no reliable methods to detect malicious models, sandboxing the model execution is the recommended approach to mitigate the risk.
 
 4. Hardware Attacks: GPUs or TPUs can also be attacked. [Researches](https://scholar.google.com/scholar?q=gpu+side+channel) has shown that side channel attacks on GPUs are possible, which can make data leak from other models or processes running on the same system at the same time.
+
+## af-engn security scope
+
+This section covers the `af-engn` fork on top of upstream llama.cpp. It does
+not change the upstream policy above.
+
+- **Reporting** - Security reports for the fork follow the upstream
+  [reporting flow](#reporting-a-vulnerability) in this file. Reports about
+  fork-only code (custom quantization kernels, `scripts/quant-port/`, fork
+  CI, fork tooling) go to this repository, not to the upstream project.
+- **Scope** - The fork inherits the upstream covered topics. Fork-only
+  additions are in scope: the custom GGUF weight quantization formats and
+  their CPU/CUDA/HIP/Vulkan kernels, GGUF wire-format handling, and
+  `scripts/quant-port/` tooling, including the I2_S import converter.
+- **Out of scope** - Standard llama.cpp topics listed under
+  [Covered Topics](#covered-topics) keep their upstream classification.
+  Do not rely on this fork for untrusted models or networks more than
+  upstream llama.cpp does; apply the same hardening in
+  [Using llama.cpp securely](#using-llamacpp-securely).

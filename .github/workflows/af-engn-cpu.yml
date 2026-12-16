@@ -1,0 +1,46 @@
+name: CI (af-engn cpu)
+
+on:
+  workflow_dispatch: # allows manual triggering
+  push:
+    branches: [master, main]
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  LLAMA_ARG_LOG_COLORS: 1
+
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone
+        uses: actions/checkout@v6
+
+      - name: Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3 python3-pip python3-dev build-essential libssl-dev
+
+      - name: Build
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF
+          cmake --build build --config Release -j $(nproc)
+
+      - name: Test
+        run: |
+          cd build
+          # registered CTest suite
+          ctest -L main \
+            -R 'test-quantize-fns|test-generate-quant-reload-model|test-quantize-reload|^test-validate-row-data$' \
+            --output-on-failure --timeout 900
+          # fork backend-ops test (CPU, no model required)
+          ./bin/test-backend-ops

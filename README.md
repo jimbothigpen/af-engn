@@ -1,5 +1,7 @@
 # llama.cpp
 
+> **[af-engn](docs/af-engn/README.md)** - This is the `af-engn` fork of [llama.cpp](https://github.com/ggml-org/llama.cpp): the Agent Fabric local inference engine. It adds custom GGUF weight quantization formats and backend parity while keeping drop-in compatibility with upstream `llama-server`. See [docs/af-engn/README.md](docs/af-engn/README.md) for what the fork adds, how to build it, and its release CI bar.
+
 ![llama.cpp](https://raw.githubusercontent.com/ggml-org/llama-brand/refs/heads/master/logo/svg/cover/llama-cpp/cover-llama-cpp-dark.svg)
 
 <div align="center">
