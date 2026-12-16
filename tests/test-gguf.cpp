@@ -137,7 +137,7 @@ static std::vector<tensor_config_t> get_tensor_configs(std::mt19937 & rng) {
     tensor_configs.reserve(100);
 
     for (int i = 0; i < 100; ++i) {
-        const enum ggml_type type = ggml_type(rng() % GGML_TYPE_IQ4_K);
+        const enum ggml_type type = ggml_type(rng() % GGML_TYPE_COUNT);
         if (ggml_type_size(type) == 0) {
             continue;
         }
@@ -153,6 +153,91 @@ static std::vector<tensor_config_t> get_tensor_configs(std::mt19937 & rng) {
     }
 
     return tensor_configs;
+}
+
+static uint32_t ggml_type_to_wire_type(const enum ggml_type type) {
+    switch (type) {
+        case GGML_TYPE_IQ4_K:       return 1024;
+        case GGML_TYPE_IQ2_K:       return 1025;
+        case GGML_TYPE_IQ3_K:       return 1026;
+        case GGML_TYPE_IQ5_K:       return 1027;
+        case GGML_TYPE_IQ6_K:       return 1028;
+        case GGML_TYPE_IQ2_KS:      return 1029;
+        case GGML_TYPE_IQ3_KS:      return 1030;
+        case GGML_TYPE_IQ4_KS:      return 1031;
+        case GGML_TYPE_IQ4_KSS:     return 1032;
+        case GGML_TYPE_IQ5_KS:      return 1033;
+        case GGML_TYPE_IQ1_KT:      return 1034;
+        case GGML_TYPE_IQ2_KT:      return 1035;
+        case GGML_TYPE_IQ3_KT:      return 1036;
+        case GGML_TYPE_IQ4_KT:      return 1037;
+        case GGML_TYPE_IQ2_KL:      return 1038;
+        case GGML_TYPE_IQ1_BN:      return 1039;
+        case GGML_TYPE_IQ2_BN:      return 1040;
+        case GGML_TYPE_Q6_0:        return 1041;
+        case GGML_TYPE_PQ2_0:       return 1042;
+        case GGML_TYPE_PTQ1_0:      return 1043;
+        case GGML_TYPE_TQK6:        return 1044;
+        case GGML_TYPE_TQK7:        return 1045;
+        case GGML_TYPE_TQ2_T:       return 1046;
+        case GGML_TYPE_TQP5:        return 1047;
+        case GGML_TYPE_TQP6:        return 1048;
+        case GGML_TYPE_TQP7:        return 1049;
+        case GGML_TYPE_NVFP4_KS:    return 1050;
+        case GGML_TYPE_F8_E4M3_KS:  return 1051;
+        case GGML_TYPE_F8_E4M3_B128:return 1052;
+        case GGML_TYPE_Q8_KV:       return 1053;
+        default:                    return static_cast<uint32_t>(type);
+    }
+}
+
+static bool ggml_type_requires_af_dialect(const enum ggml_type type) {
+    switch (type) {
+        case GGML_TYPE_NVFP4_KS:
+        case GGML_TYPE_F8_E4M3_KS:
+        case GGML_TYPE_F8_E4M3_B128:
+        case GGML_TYPE_Q8_KV:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// byte size of a tensor from its effective shape, matching ggml_nbytes (0 when any dim is 0)
+static size_t ggml_tensor_nbytes(const enum ggml_type type, const std::array<int64_t, GGML_MAX_DIMS> & shape) {
+    for (size_t j = 0; j < GGML_MAX_DIMS; ++j) {
+        if (shape[j] <= 0) {
+            return 0;
+        }
+    }
+    size_t nbytes = ggml_row_size(type, shape[0]);
+    for (size_t j = 1; j < GGML_MAX_DIMS; ++j) {
+        nbytes *= size_t(shape[j]);
+    }
+    return nbytes;
+}
+
+static bool handcrafted_needs_af_dialect(const unsigned int seed, const enum handcrafted_file_type hft) {
+    if (hft == HANDCRAFTED_TENSORS_ROW_META_OVERFLOW || hft == HANDCRAFTED_TENSORS_ROW_META_OVERFLOW_DIM2 || hft == HANDCRAFTED_TENSORS_ROW_META_ZERO_DIM) {
+        return true;
+    }
+    if (hft < offset_has_tensors) {
+        return false;
+    }
+    std::mt19937 rng(seed);
+    const std::vector<tensor_config_t> tensor_configs = get_tensor_configs(rng);
+    for (const auto & tc : tensor_configs) {
+        enum ggml_type type = tc.first;
+        if (hft == HANDCRAFTED_TENSORS_NBYTES_TOO_BIG) {
+            type = GGML_TYPE_I64;
+        } else if (hft == HANDCRAFTED_TENSORS_ZERO_DIM_AFTER_HUGE) {
+            type = GGML_TYPE_F32;
+        }
+        if (ggml_type_requires_af_dialect(type)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static std::vector<std::pair<enum gguf_type, enum gguf_type>> get_kv_types(std::mt19937 rng) {
@@ -315,7 +400,7 @@ static FILE * get_handcrafted_file(const unsigned int seed, const enum handcraft
         } else if (hft == HANDCRAFTED_HEADER_BAD_N_KV) {
             n_kv = -1;
         }
-        if (hft == HANDCRAFTED_TENSORS_ROW_META_OVERFLOW || hft == HANDCRAFTED_TENSORS_ROW_META_OVERFLOW_DIM2 || hft == HANDCRAFTED_TENSORS_ROW_META_ZERO_DIM) {
+        if (handcrafted_needs_af_dialect(seed, hft)) {
             n_kv += 1;
         }
         helper_write(file, n_kv);
@@ -417,8 +502,8 @@ static FILE * get_handcrafted_file(const unsigned int seed, const enum handcraft
         helper_write(file, alignment);
     }
 
-    if (hft == HANDCRAFTED_TENSORS_ROW_META_OVERFLOW || hft == HANDCRAFTED_TENSORS_ROW_META_OVERFLOW_DIM2 || hft == HANDCRAFTED_TENSORS_ROW_META_ZERO_DIM) {
-        // mark the af-engn dialect so wire type 1051 (F8_E4M3_KS) is accepted
+    if (handcrafted_needs_af_dialect(seed, hft)) {
+        // mark the af-engn dialect so gated af wire types are accepted
         const std::string af_key = "af_engn.format_version";
         const uint64_t af_n = af_key.length();
         helper_write(file, af_n);
@@ -517,7 +602,7 @@ static FILE * get_handcrafted_file(const unsigned int seed, const enum handcraft
         }
 
         {
-            int32_t type32 = hft == HANDCRAFTED_TENSORS_BAD_TYPE ? GGML_TYPE_COUNT : int32_t(type);
+            int32_t type32 = hft == HANDCRAFTED_TENSORS_BAD_TYPE ? GGML_TYPE_COUNT : int32_t(ggml_type_to_wire_type(type));
             if (hft == HANDCRAFTED_TENSORS_ROW_META_OVERFLOW || hft == HANDCRAFTED_TENSORS_ROW_META_OVERFLOW_DIM2 || hft == HANDCRAFTED_TENSORS_ROW_META_ZERO_DIM) {
                 type32 = 1051; // F8_E4M3_KS wire type
             }
@@ -531,16 +616,12 @@ static FILE * get_handcrafted_file(const unsigned int seed, const enum handcraft
             helper_write(file, offset);
         }
 
-        int64_t ne = shape[0];
-        for (uint32_t i = 1; i < n_dims; ++i) {
-            ne *= shape[i];
-        }
-        if (hft == HANDCRAFTED_TENSORS_ZERO_DIM) {
-            ne = 0;
-        }
+        // effective shape is what actually gets written: ZERO_DIM writes a zero second dim
+        const std::array<int64_t, GGML_MAX_DIMS> eff_shape = hft == HANDCRAFTED_TENSORS_ZERO_DIM ?
+            std::array<int64_t, GGML_MAX_DIMS>{ shape[0], 0, 1, 1 } : shape;
 
         if (hft != HANDCRAFTED_TENSORS_ROW_META_ZERO_DIM) {
-            offset += GGML_PAD(ggml_row_size(type, ne), (uint64_t) alignment);
+            offset += GGML_PAD(ggml_tensor_nbytes(type, eff_shape), (uint64_t) alignment);
         }
     }
 
@@ -774,11 +855,7 @@ static bool handcrafted_check_tensors(const gguf_context * gguf_ctx, const unsig
             ok = false;
         }
 
-        int64_t ne = shape[0];
-        for (size_t j = 1; j < GGML_MAX_DIMS; ++j) {
-            ne *= shape[j];
-        }
-        expected_offset += GGML_PAD(ggml_row_size(type, ne), alignment);
+        expected_offset += GGML_PAD(ggml_tensor_nbytes(type, shape), alignment);
     }
 
     return ok;
@@ -799,11 +876,7 @@ static bool handcrafted_check_tensor_data(const gguf_context * gguf_ctx, const u
         const ggml_type                          type  = tensor_configs[i].first;
         const std::array<int64_t, GGML_MAX_DIMS> shape = tensor_configs[i].second;
 
-        int64_t ne = shape[0];
-        for (size_t j = 1; j < GGML_MAX_DIMS; ++j) {
-            ne *= shape[j];
-        }
-        const size_t size = ggml_row_size(type, ne);
+        const size_t size = ggml_tensor_nbytes(type, shape);
 
         const std::string name = "my_tensor_" + std::to_string(i);
         const size_t offset = gguf_get_tensor_offset(gguf_ctx, gguf_find_tensor(gguf_ctx, name.c_str()));
@@ -921,7 +994,7 @@ static std::pair<int, int> test_handcrafted_file(const unsigned int seed) {
         }
 
         const bool alignment_defined = hft == HANDCRAFTED_TENSORS_CUSTOM_ALIGN || hft == HANDCRAFTED_DATA_CUSTOM_ALIGN;
-        const bool extra_kv = hft == HANDCRAFTED_TENSORS_ROW_META_ZERO_DIM;
+        const bool extra_kv = handcrafted_needs_af_dialect(seed, hft);
 
         if (expect_context_not_null(hft)) {
             printf("%s:   - check_header: ", __func__);
