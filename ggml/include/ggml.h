@@ -2896,7 +2896,6 @@ GGML_API bool ggml_validate_row_data_ne(enum ggml_type type, const void * data, 
         //bool                     needs_scale; // add this flag in the next update [TAG_GGML_VERSION_MAJOR_UPDATE]
         ggml_to_float_t          to_float;
         ggml_from_float_t        from_float_ref;
-        int64_t                  row_meta_size; // per-row metadata bytes prefixing each row (0 for standard types)
     };
 
     GGML_API const struct ggml_type_traits * ggml_get_type_traits(enum ggml_type type);

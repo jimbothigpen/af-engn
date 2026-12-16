@@ -939,7 +939,6 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
         .blck_size                = QK_K,
         .type_size                = sizeof(block_iq2_ks),
         .is_quantized             = true,
-        .row_meta_size            = 2,
         .to_float                 = (ggml_to_float_t) dequantize_row_iq2_ks,
         .from_float_ref           = quantize_row_iq2_ks_ref,
     },
@@ -948,7 +947,6 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
         .blck_size                = QK_K,
         .type_size                = sizeof(block_iq3_ks),
         .is_quantized             = true,
-        .row_meta_size            = 2,
         .to_float                 = (ggml_to_float_t) dequantize_row_iq3_ks,
         .from_float_ref           = quantize_row_iq3_ks_ref,
     },
@@ -957,7 +955,6 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
 .blck_size                = QK_K,
 .type_size                = sizeof(block_iq4_ks),
 .is_quantized             = true,
-.row_meta_size            = 4,
 .to_float                 = (ggml_to_float_t) dequantize_row_iq4_ks,
 .from_float_ref           = quantize_row_iq4_ks_ref,
 },
@@ -966,7 +963,6 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
 .blck_size                = QK_K,
 .type_size                = sizeof(block_iq4_kss),
 .is_quantized             = true,
-.row_meta_size            = 4,
 .to_float                 = (ggml_to_float_t) dequantize_row_iq4_kss,
 .from_float_ref           = quantize_row_iq4_kss_ref,
 },
@@ -975,7 +971,6 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
 .blck_size                = QK_K,
 .type_size                = sizeof(block_iq5_ks),
 .is_quantized             = true,
-.row_meta_size            = 4,
 .to_float                 = (ggml_to_float_t) dequantize_row_iq5_ks,
 .from_float_ref           = quantize_row_iq5_ks_ref,
 },
@@ -984,7 +979,6 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
 .blck_size                = QK_K,
 .type_size                = sizeof(block_iq1_kt),
 .is_quantized             = true,
-.row_meta_size            = 4,
 .to_float                 = (ggml_to_float_t) dequantize_row_iq1_kt,
         .from_float_ref           = quantize_row_iq1_kt_ref,
 },
@@ -993,7 +987,6 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
 .blck_size                = QK_K,
 .type_size                = sizeof(block_iq2_kt),
 .is_quantized             = true,
-.row_meta_size            = 4,
 .to_float                 = (ggml_to_float_t) dequantize_row_iq2_kt,
 .from_float_ref           = quantize_row_iq2_kt_ref,
 },
@@ -1002,7 +995,6 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
 .blck_size                = QK_K,
 .type_size                = sizeof(block_iq3_kt),
 .is_quantized             = true,
-.row_meta_size            = 4,
 .to_float                 = (ggml_to_float_t) dequantize_row_iq3_kt,
 .from_float_ref           = quantize_row_iq3_kt_ref,
 },
@@ -1011,7 +1003,6 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
 .blck_size                = QK_K,
 .type_size                = sizeof(block_iq4_kt),
 .is_quantized             = true,
-.row_meta_size            = 4,
 .to_float                 = (ggml_to_float_t) dequantize_row_iq4_kt,
 .from_float_ref           = quantize_row_iq4_kt_ref,
 },
@@ -1020,7 +1011,6 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
 .blck_size                = QK_K,
 .type_size                = sizeof(block_iq2_kl),
 .is_quantized             = true,
-.row_meta_size            = 2,
 .to_float                 = (ggml_to_float_t) dequantize_row_iq2_kl,
 .from_float_ref           = quantize_row_iq2_kl_ref,
 },
@@ -1029,7 +1019,6 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
 .blck_size                = QK_IQ1BN,
 .type_size                = sizeof(block_iq1_bn),
 .is_quantized             = true,
-.row_meta_size            = 2,
 .to_float                 = (ggml_to_float_t) dequantize_row_iq1_bn,
 .from_float_ref           = quantize_row_iq1_bn_ref,
 },
@@ -1038,7 +1027,6 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
 .blck_size                = QK_IQ2BN,
 .type_size                = sizeof(block_iq2_bn),
 .is_quantized             = true,
-.row_meta_size            = 4,
 .to_float                 = (ggml_to_float_t) dequantize_row_iq2_bn,
 .from_float_ref           = quantize_row_iq2_bn_ref,
 },
@@ -1047,7 +1035,6 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
 .blck_size                = QK_NVFP4,
 .type_size                = sizeof(block_nvfp4),
 .is_quantized             = true,
-.row_meta_size            = 4,
 .to_float                 = (ggml_to_float_t) dequantize_row_nvfp4_ks,
 .from_float_ref           = (ggml_from_float_t) quantize_row_nvfp4_ks_ref,
 },
@@ -1056,7 +1043,6 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
 .blck_size                = 1,
 .type_size                = sizeof(ggml_fp8_e4m3_t),
 .is_quantized             = true,
-.row_meta_size            = 16,
 .to_float                 = (ggml_to_float_t) dequantize_row_f8_e4m3_ks,
 .from_float_ref           = (ggml_from_float_t) quantize_row_f8_e4m3_ks_ref,
 },
@@ -1073,7 +1059,6 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
 .blck_size                = 32,
 .type_size                = 32,
 .is_quantized             = true,
-.row_meta_size            = 8,
 .to_float                 = (ggml_to_float_t) dequantize_row_q8_kv,
 .from_float_ref           = (ggml_from_float_t) quantize_row_q8_kv_ref,
 },
@@ -1231,6 +1216,24 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
         .type_size                = 0,
         .is_quantized             = false,
     },
+};
+
+static const int64_t ggml_row_meta_size_table[GGML_TYPE_COUNT] = {
+    [GGML_TYPE_IQ2_KS]  = 2,
+    [GGML_TYPE_IQ3_KS]  = 2,
+    [GGML_TYPE_IQ4_KS]  = 4,
+    [GGML_TYPE_IQ4_KSS] = 4,
+    [GGML_TYPE_IQ5_KS]  = 4,
+    [GGML_TYPE_IQ1_KT]  = 4,
+    [GGML_TYPE_IQ2_KT]  = 4,
+    [GGML_TYPE_IQ3_KT]  = 4,
+    [GGML_TYPE_IQ4_KT]  = 4,
+    [GGML_TYPE_IQ2_KL]  = 2,
+    [GGML_TYPE_IQ1_BN]  = 2,
+    [GGML_TYPE_IQ2_BN]  = 4,
+    [GGML_TYPE_NVFP4_KS] = 4,
+    [GGML_TYPE_F8_E4M3_KS] = 16,
+    [GGML_TYPE_Q8_KV]   = 8,
 };
 
 const struct ggml_type_traits * ggml_get_type_traits(enum ggml_type type) {
@@ -1635,28 +1638,28 @@ size_t ggml_row_size(enum ggml_type type, int64_t ne) {
         const int64_t nt = (ne % QK_K)/32;
         const size_t tail = nt > 0 ? 8 + 4*nt + MIN(4*nt, 16) : 0;
         assert(ne % 32 == 0);
-        return GGML_PAD(type_traits[type].row_meta_size + ggml_type_size(type)*(ne/QK_K) + tail, 4);
+        return GGML_PAD(ggml_row_meta_size_table[type] + ggml_type_size(type)*(ne/QK_K) + tail, 4);
     }
     if (type == GGML_TYPE_IQ2_KT) {
         const int64_t nt = (ne % QK_K)/32;
         const size_t tail = nt > 0 ? 4 + 8*nt : 0;
         assert(ne % 32 == 0);
-        return GGML_PAD(type_traits[type].row_meta_size + ggml_type_size(type)*(ne/QK_K) + tail, 4);
+        return GGML_PAD(ggml_row_meta_size_table[type] + ggml_type_size(type)*(ne/QK_K) + tail, 4);
     }
     if (type == GGML_TYPE_IQ3_KT) {
         const int64_t nt = (ne % QK_K)/32;
         const size_t tail = nt > 0 ? (nt+1)/2 + 12*nt : 0;
         assert(ne % 32 == 0);
-        return GGML_PAD(type_traits[type].row_meta_size + ggml_type_size(type)*(ne/QK_K) + tail, 4);
+        return GGML_PAD(ggml_row_meta_size_table[type] + ggml_type_size(type)*(ne/QK_K) + tail, 4);
     }
     if (type == GGML_TYPE_IQ4_KT) {
         const int64_t nt = (ne % QK_K)/32;
         const size_t tail = nt > 0 ? 16*nt : 0;
         assert(ne % 32 == 0);
-        return GGML_PAD(type_traits[type].row_meta_size + ggml_type_size(type)*(ne/QK_K) + tail, 4);
+        return GGML_PAD(ggml_row_meta_size_table[type] + ggml_type_size(type)*(ne/QK_K) + tail, 4);
     }
     assert(ne % ggml_blck_size(type) == 0);
-    return type_traits[type].row_meta_size + ggml_type_size(type)*ne/ggml_blck_size(type);
+    return ggml_row_meta_size_table[type] + ggml_type_size(type)*ne/ggml_blck_size(type);
 }
 
 int64_t ggml_row_blck_size(enum ggml_type type) {
@@ -1668,7 +1671,7 @@ int64_t ggml_row_blck_size(enum ggml_type type) {
 int64_t ggml_row_meta_size(enum ggml_type type) {
     assert(type >= 0);
     assert(type < GGML_TYPE_COUNT);
-    return type_traits[type].row_meta_size;
+    return ggml_row_meta_size_table[type];
 }
 
 const char * ggml_type_name(enum ggml_type type) {
