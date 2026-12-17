@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cinttypes>
+#include <cstring>
 #include <deque>
 #include <exception>
 #include <memory>
@@ -2102,9 +2103,9 @@ private:
             slot.prompt_clear();
             task.tts_inp.data.seq_id = slot.id;
             const auto * tts_inp = task.tts_inp.get();
-            SLT_DBG(slot, "tts input: has_speaker_ref=%d, speaker_ref_text=\"%s\"\n",
+            SLT_DBG(slot, "tts input: has_speaker_ref=%d, speaker_ref_text_bytes=%zu\n",
                     tts_inp->speaker_ref != nullptr,
-                    tts_inp->speaker_ref_text ? tts_inp->speaker_ref_text : "");
+                    tts_inp->speaker_ref_text ? std::strlen(tts_inp->speaker_ref_text) : 0);
             const int32_t ret = slot.tts.ctx.set_input(tts_inp);
             if (ret == 2) {
                 send_error(task, "invalid TTS input: the model may not support \"speed\", \"loudness\", \"cfg_scale\" or \"flow_steps\", see the server log", ERROR_TYPE_INVALID_REQUEST);

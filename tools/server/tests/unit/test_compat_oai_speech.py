@@ -268,11 +268,13 @@ def test_tts_only_default_speaker_file(tmp_path):
 
     tts_lines = [line for line in log_path.read_text(errors="replace").splitlines() if "tts input:" in line]
     assert len(tts_lines) == 5
-    assert 'has_speaker_ref=1, speaker_ref_text="Default server speaker transcript."' in tts_lines[0]
-    assert 'has_speaker_ref=1, speaker_ref_text="Default server speaker transcript."' in tts_lines[1]
-    assert 'has_speaker_ref=1, speaker_ref_text="Request transcript override."' in tts_lines[2]
-    assert 'has_speaker_ref=1, speaker_ref_text=""' in tts_lines[3]
-    assert 'has_speaker_ref=1, speaker_ref_text=""' in tts_lines[4]
+    assert 'has_speaker_ref=1, speaker_ref_text_bytes=34' in tts_lines[0]
+    assert 'has_speaker_ref=1, speaker_ref_text_bytes=34' in tts_lines[1]
+    assert 'has_speaker_ref=1, speaker_ref_text_bytes=28' in tts_lines[2]
+    assert 'has_speaker_ref=1, speaker_ref_text_bytes=0' in tts_lines[3]
+    assert 'has_speaker_ref=1, speaker_ref_text_bytes=0' in tts_lines[4]
+    assert all("Default server speaker transcript." not in line for line in tts_lines)
+    assert all("Request transcript override." not in line for line in tts_lines)
 
 
 def test_tts_default_speaker_file_router_preset(tmp_path):
@@ -307,7 +309,8 @@ def test_tts_default_speaker_file_router_preset(tmp_path):
     server.stop()
 
     log_text = log_path.read_text(errors="replace")
-    assert 'has_speaker_ref=1, speaker_ref_text="Router preset transcript with spaces."' in log_text
+    assert 'has_speaker_ref=1, speaker_ref_text_bytes=37' in log_text
+    assert "Router preset transcript with spaces." not in log_text
 
 
 def test_tts_default_speaker_file_startup_errors(tmp_path):
