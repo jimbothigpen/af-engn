@@ -455,7 +455,7 @@ if (NOT LLAMA_USE_SYSTEM_GGML)
     llama_build_and_test(test-alloc.cpp  LABEL "behavior backend"  LINK ggml)
 endif()
 
-llama_build_and_test(test-validate-row-data.cpp  LABEL behavior  LINK ggml)
+llama_build_and_test(test-validate-row-data.cpp  LABEL "main behavior"  LINK ggml)
 
 if (GGML_CPU)
     # end-to-end: quantize to the custom types and reload the result
