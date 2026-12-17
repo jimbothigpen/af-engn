@@ -3710,6 +3710,11 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                 if (it != bpw_overrides.end()) {
                     metadata[i].target_type = it->second;
                     metadata[i].requires_imatrix = tensor_requires_imatrix(name.c_str(), metadata[i].target_type, ftype);
+                    // the header is reserved after scoring, so keep the gguf tensor type in sync
+                    if (metadata[i].target_type != tensors[i]->tensor->type) {
+                        const uint16_t i_split = params->keep_split ? tensors[i]->idx : 0;
+                        gguf_set_tensor_type(ctx_outs[i_split].get(), name.c_str(), metadata[i].target_type);
+                    }
                 }
             }
         } else {
