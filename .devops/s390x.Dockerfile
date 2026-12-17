@@ -132,7 +132,7 @@ ENTRYPOINT [ "/llama.cpp/bin/llama-cli" ]
 ### Server
 FROM base AS server
 
-ENV LLAMA_ARG_HOST=0.0.0.0
+ENV LLAMA_ARG_HOST=127.0.0.1
 ENV LLAMA_ARG_PORT=8080
 
 WORKDIR /llama.cpp/bin
@@ -143,4 +143,6 @@ COPY --from=collector /llama.cpp/bin/llama /llama.cpp/bin/llama-server /llama.cp
 
 EXPOSE 8080
 
+RUN groupadd -r llama && useradd -r -g llama llama
+USER llama
 ENTRYPOINT [ "/llama.cpp/bin/llama-server" ]

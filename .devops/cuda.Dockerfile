@@ -133,7 +133,7 @@ ENTRYPOINT [ "/app/llama-cli" ]
 ### Server, Server only
 FROM base AS server
 
-ENV LLAMA_ARG_HOST=0.0.0.0
+ENV LLAMA_ARG_HOST=127.0.0.1
 ENV LLAMA_ARG_PORT=8080
 
 COPY --from=build /app/full/llama /app/full/llama-server /app/
@@ -142,4 +142,6 @@ WORKDIR /app
 
 HEALTHCHECK CMD [ "curl", "-f", "http://localhost:8080/health" ]
 
+RUN groupadd -r llama && useradd -r -g llama llama
+USER llama
 ENTRYPOINT [ "/app/llama-server" ]
