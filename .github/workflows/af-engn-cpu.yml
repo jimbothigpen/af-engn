@@ -24,6 +24,12 @@ jobs:
       - name: Clone
         uses: actions/checkout@v6
 
+      - name: Estate-free fixtures check
+        env:
+          ESTATE_PATTERNS: ${{ secrets.ESTATE_PATTERNS }}
+        run: |
+          bash scripts/check-estate-free.sh
+
       - name: Build Dependencies
         run: |
           sudo apt-get update

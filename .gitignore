@@ -28,6 +28,8 @@
 /.ccls-cache/
 /.direnv/
 /.envrc
+.env
+.estate-patterns
 /.idea/
 /.swiftpm
 /.vs/
