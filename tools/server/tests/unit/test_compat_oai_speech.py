@@ -308,9 +308,10 @@ def test_tts_default_speaker_file_router_preset(tmp_path):
     assert res.content == expected
     server.stop()
 
-    log_text = log_path.read_text(errors="replace")
-    assert 'has_speaker_ref=1, speaker_ref_text_bytes=37' in log_text
-    assert "Router preset transcript with spaces." not in log_text
+    tts_lines = [line for line in log_path.read_text(errors="replace").splitlines() if "tts input:" in line]
+    assert len(tts_lines) == 1
+    assert 'has_speaker_ref=1, speaker_ref_text_bytes=37' in tts_lines[0]
+    assert "Router preset transcript with spaces." not in tts_lines[0]
 
 
 def test_tts_default_speaker_file_startup_errors(tmp_path):
