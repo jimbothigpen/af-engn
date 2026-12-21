@@ -16,6 +16,10 @@ on:
     # Pattern matched against refs/tags
     tags:
       - 'gguf-v*'           # Push events to every version tag
+      - 'v*'
+    branches:
+      - main
+  pull_request:
 
 cache-mode: none
 permissions:

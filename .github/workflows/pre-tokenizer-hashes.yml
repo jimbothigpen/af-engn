@@ -2,6 +2,10 @@ name: Check Pre-Tokenizer Hashes
 
 on:
     push:
+        branches:
+            - main
+        tags:
+            - 'v*'
         paths:
             - 'conversion/base.py'
             - 'convert_hf_to_gguf_update.py'
@@ -9,6 +13,7 @@ on:
         paths:
             - 'conversion/base.py'
             - 'convert_hf_to_gguf_update.py'
+    workflow_dispatch:
 
 cache-mode: none
 permissions:

@@ -2,6 +2,10 @@ name: Python Type-Check
 
 on:
   push:
+    branches:
+      - main
+    tags:
+      - 'v*'
     paths:
       - '.github/workflows/python-type-check.yml'
       - 'ty.toml'
@@ -15,6 +19,7 @@ on:
       - '**.py'
       - '**/requirements*.txt'
       # - 'pyrightconfig.json'
+  workflow_dispatch:
 
 cache-mode: none
 permissions:

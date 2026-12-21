@@ -2,6 +2,10 @@ name: Update Operations Documentation
 
 on:
     push:
+        branches:
+            - main
+        tags:
+            - 'v*'
         paths:
             - '.github/workflows/update-ops-docs.yml'
             - 'docs/ops.md'
@@ -13,6 +17,7 @@ on:
             - 'docs/ops.md'
             - 'docs/ops/**'
             - 'scripts/create_ops_docs.py'
+    workflow_dispatch:
 
 cache-mode: none
 permissions:
