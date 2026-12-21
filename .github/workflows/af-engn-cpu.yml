@@ -24,6 +24,10 @@ jobs:
       - name: Clone
         uses: actions/checkout@v6
 
+      - name: Estate-free fixtures check
+        run: |
+          bash scripts/check-estate-free.sh
+
       - name: Build Dependencies
         run: |
           sudo apt-get update
