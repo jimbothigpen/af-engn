@@ -9,7 +9,7 @@ adds relative to the upstream `master` it is based on.
 - **Custom GGUF weight quantization formats**: `IQ*_K`, `IQ*_KS`, `IQ*_KT`,
   `IQ*_KL`, `IQ1_BN`/`IQ2_BN`, `Q6_0`, `PQ2_0`, `PTQ1_0`, `TQK6`, `TQK7`,
   `TQ2_T`, `TQP5`-`TQP7`, `NVFP4_KS`, `F8_E4M3_KS`, `F8_E4M3_B128`,
-  `Q8_KV`, `Q1_0` and row-interleaved `_R4`/`_R8`/`_R16` layouts, ported
+  `Q8_KV`, `Q1_0`, ported
   from `ik_llama.cpp` and related donor forks.
 - **Backend parity** for those formats across CPU (scalar + SIMD), CUDA,
   HIP/ROCm and Vulkan (GLSL/SPIR-V), including `GET_ROWS`, `MUL_MAT` and

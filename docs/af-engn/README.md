@@ -9,8 +9,7 @@ quantization formats and keeps drop-in `llama-server` compatibility.
 - **Weight quantization formats** ported from `ik_llama.cpp` and related donor
   forks: `IQ*_K`, `IQ*_KS`, `IQ*_KT`, `IQ*_KL`, `IQ1_BN`/`IQ2_BN`, `Q6_0`,
   `PQ2_0`, `PTQ1_0`, `TQK6`, `TQK7`, `TQ2_T`, `TQP5`–`TQP7`, `NVFP4_KS`,
-  `F8_E4M3_KS`, `F8_E4M3_B128`, `Q8_KV`, `Q1_0` and the row-interleaved
-  `_R4`/`_R8`/`_R16` layouts.
+  `F8_E4M3_KS`, `F8_E4M3_B128`, `Q8_KV`, `Q1_0`.
 - **Backend parity** for those formats across CPU (scalar + SIMD), CUDA,
   HIP/ROCm and Vulkan (GLSL/SPIR-V), including `GET_ROWS`, `MUL_MAT` and
   `MUL_MAT_ID`.
@@ -72,8 +71,9 @@ and is skipped when absent).
 
 The fork is layered as `upstream/master` → permanent fork commits → temporary
 backport commits. `BACKPORTS.md` tracks every backport and the rebase
-procedure is documented in `AGENTS.md`. Fork-only changes are kept out of
-files that upstream edits often, so rebases stay cheap.
+procedure is documented in `BACKPORTS.md`/`CLAUDE.md` (agent guidance only).
+Fork-only changes are kept out of files that upstream edits often, so
+rebases stay cheap.
 
 ## Licence
 
