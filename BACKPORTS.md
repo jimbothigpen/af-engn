@@ -1,6 +1,6 @@
 # Active Backports (`af-engn`)
 
-Temporary upstream-PR backports live at the tip of `main` above permanent `af-engn` commits (`IQ*_K` / `IQ*_KT` / `IQ*_BN` / custom server features), prefixed with `backport(pr:<repo>#<num>): <summary>`.
+Temporary upstream-PR backports are commits on `main`, apart from the permanent `af-engn` commits (`IQ*_K` / `IQ*_KT` / `IQ*_BN` / custom server features). At each rebase they are replayed above the permanent commits. They are prefixed with `backport(pr:<repo>#<num>): <summary>`.
 
 ## Upstream Sync Procedure
 
@@ -28,7 +28,7 @@ Follow this exact sequence whenever rebasing `main` onto a newer `upstream/maste
 
 ## Active Backports Table
 
-Base: `upstream/master` `94be107ac` (`b12920`; permanent `af-engn` tip `403c403e8`).
+Base: `upstream/master` `94be107ac` (`b12920`).
 
 | Local Commit | Source PR / SHA | Upstream Tracking PR (ggml-org) | Status / Drop Condition |
 |---|---|---|---|

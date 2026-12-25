@@ -6,10 +6,10 @@ quantization formats and keeps drop-in `llama-server` compatibility.
 
 ## What this fork adds
 
-- **Weight quantization formats** ported from `ik_llama.cpp` and related donor
-  forks: `IQ*_K`, `IQ*_KS`, `IQ*_KT`, `IQ*_KL`, `IQ1_BN`/`IQ2_BN`, `Q6_0`,
+- **30 weight quantization formats** ported from `ik_llama.cpp` and related donor
+  forks: `IQ*_K`, `IQ*_KS`, `IQ4_KSS`, `IQ*_KT`, `IQ*_KL`, `IQ1_BN`/`IQ2_BN`, `Q6_0`,
   `PQ2_0`, `PTQ1_0`, `TQK6`, `TQK7`, `TQ2_T`, `TQP5`–`TQP7`, `NVFP4_KS`,
-  `F8_E4M3_KS`, `F8_E4M3_B128`, `Q8_KV`, `Q1_0`.
+  `F8_E4M3_KS`, `F8_E4M3_B128`, `Q8_KV`.
 - **Backend parity** for those formats across CPU (scalar + SIMD), CUDA,
   HIP/ROCm and Vulkan (GLSL/SPIR-V), including `GET_ROWS`, `MUL_MAT` and
   `MUL_MAT_ID`.
@@ -17,6 +17,12 @@ quantization formats and keeps drop-in `llama-server` compatibility.
   with their own wire ids.
 - **Test coverage** via upstream `test-backend-ops`, `test-quantize-reload` and
   `test-validate-row-data`, plus the project tooling in `scripts/quant-port/`.
+- **Mixed-precision allocation** in `llama-quantize`: `--rco-allocation`,
+  `--rco-remap` and `--dump-allocation`.
+- **`llama-server` extensions**: named per-request LoRA, PII masking
+  (`/v1/pii/mask`), `/v1/systemone`, and opt-in request priority
+  (`--client-priority`) and slot pin/unpin/truncate (`--slot-control`). See
+  [the server documentation](../../tools/server/README.md).
 
 ## Compatibility
 
@@ -37,11 +43,17 @@ cmake --build build -j
 Enable a backend with the usual upstream flags (`-DGGML_CUDA=ON`,
 `-DGGML_HIP=ON`, `-DGGML_VULKAN=ON`). CPU is always built.
 
+## Release CI bar
+
+`.github/workflows/af-engn-cpu.yml` runs on pushes to `main`, on pull requests
+and on manual dispatch. It runs `scripts/check-estate-free.sh`, builds for CPU,
+runs the quantization tests with `ctest`, and runs `test-backend-ops`.
+
 ## Repository layout
 
 - `./` — the fork itself, tracking `ggml-org/llama.cpp`.
 - `scripts/quant-port/` — project tooling (format registry validator, Vulkan
-  rebase conflict resolver).
+  rebase conflict resolver, I2_S importer).
 
 ## Importing donor I2_S models
 
@@ -69,11 +81,10 @@ and is skipped when absent).
 
 ## Upstream sync
 
-The fork is layered as `upstream/master` → permanent fork commits → temporary
-backport commits. `BACKPORTS.md` tracks every backport and the rebase
-procedure is documented in `BACKPORTS.md`/`CLAUDE.md` (agent guidance only).
-Fork-only changes are kept out of files that upstream edits often, so
-rebases stay cheap.
+At each upstream rebase the fork is layered as `upstream/master` → permanent
+fork commits → temporary backport commits. Newer commits sit above the
+backports until the next rebase. `BACKPORTS.md` tracks every backport and
+documents the rebase procedure.
 
 ## Licence
 
