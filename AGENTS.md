@@ -251,7 +251,7 @@ Testing:
 
 ## `af-engn` Fork: Upstream Sync & Backports
 
-`main` is layered as: `upstream/master` -> permanent `af-engn` commits (`IQ*_K` / `IQ*_KT` / `IQ*_BN` / custom features) -> temporary `backport(pr:<repo>#<num>): <summary>` commits tracked in [BACKPORTS.md](BACKPORTS.md). Do not mix permanent `af-engn` changes into backport commits.
+At each rebase, layer `main` as: `upstream/master` -> permanent `af-engn` commits (`IQ*_K` / `IQ*_KT` / `IQ*_BN` / custom features) -> temporary `backport(pr:<repo>#<num>): <summary>` commits tracked in [BACKPORTS.md](BACKPORTS.md). Do not mix permanent `af-engn` changes into backport commits.
 
 When rebasing onto a newer `upstream/master`:
 1. Run `git fetch upstream --tags`.

@@ -6,10 +6,10 @@ adds relative to the upstream `master` it is based on.
 
 ## af-engn fork additions
 
-- **Custom GGUF weight quantization formats**: `IQ*_K`, `IQ*_KS`, `IQ*_KT`,
+- **Custom GGUF weight quantization formats**: `IQ*_K`, `IQ*_KS`, `IQ4_KSS`, `IQ*_KT`,
   `IQ*_KL`, `IQ1_BN`/`IQ2_BN`, `Q6_0`, `PQ2_0`, `PTQ1_0`, `TQK6`, `TQK7`,
   `TQ2_T`, `TQP5`-`TQP7`, `NVFP4_KS`, `F8_E4M3_KS`, `F8_E4M3_B128`,
-  `Q8_KV`, `Q1_0`, ported
+  `Q8_KV`, ported
   from `ik_llama.cpp` and related donor forks.
 - **Backend parity** for those formats across CPU (scalar + SIMD), CUDA,
   HIP/ROCm and Vulkan (GLSL/SPIR-V), including `GET_ROWS`, `MUL_MAT` and
@@ -20,6 +20,12 @@ adds relative to the upstream `master` it is based on.
 - **Per-type test coverage**: per-type NMSE limits and target-type checks
   for af quant round trips, plus upstream `test-backend-ops`,
   `test-quantize-reload` and `test-validate-row-data`.
+- **Mixed-precision allocation** (GSQ-RCO) in `llama-quantize`:
+  `--rco-allocation`, `--rco-remap`, `--dump-allocation`.
+- **`llama-server` extensions**: named per-request LoRA, PII masking,
+  `/v1/systemone`, slot pin/unpin/truncate behind `--slot-control`, request
+  priority behind `--client-priority`, server-generated completion ids, and a
+  bound of +-100 on per-request LoRA scales.
 - **Import-only I2_S converter** in `scripts/quant-port/import_i2s.py`:
   converts a GGUF that stores donor-only `I2_S` tensors (wire id 36) into a
   GGUF the fork loads with supported tensor types; import-only, no runtime
